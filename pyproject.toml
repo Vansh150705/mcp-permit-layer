@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-permit-layer"
+version = "0.1.0"
+description = "PermitCheck: black-box, wire-level verification of MCP gateway policy enforcement"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["mcp", "security", "gateway", "testing", "json-rpc"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Information Technology",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Security",
+  "Topic :: Software Development :: Testing",
+]
+# The permitcheck core (runner, tap, evidence, oracle, report, CLI) is
+# standard-library only. Nothing may be added here. See docs/ARCHITECTURE.md.
+dependencies = []
+
+[project.optional-dependencies]
+# Each extra lists every third-party module its package imports directly.
+# Exact transitive pins and hashes live in requirements/*.lock.
+canary = ["mcp==2.3.0", "mcp-types==2.3.0", "anyio==4.16.0"]
+gateway = ["mcp==2.3.0", "mcp-types==2.3.0", "anyio==4.16.0", "pydantic==2.14.3"]
+dev = [
+  "mcp==2.3.0",
+  "mcp-types==2.3.0",
+  "anyio==4.16.0",
+  "pydantic==2.14.3",
+  "pytest==9.2.0",
+  "hypothesis==6.170.15",
+  "setuptools==84.2.1",
+]
+
+[project.scripts]
+permit-check = "permitcheck.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider"
+markers = [
+  "e2e: launches real process trees (target, tap, canary)",
+  "sdk: characterizes the pinned MCP SDK",
+  "slow: long-running (bulk variants, fuzzing)",
+]

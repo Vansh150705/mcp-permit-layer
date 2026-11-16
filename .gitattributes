@@ -1,0 +1,5 @@
+# Byte fidelity matters in this repository: never let Git rewrite line endings.
+* text=auto eol=lf
+*.lock text eol=lf
+*.bin binary
+*.b64 text eol=lf
