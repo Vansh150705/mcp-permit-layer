@@ -90,10 +90,6 @@ def evaluate(run_dir: str | Path, *, strict_latent: bool = False) -> dict[str, A
     except MalformedCase as exc:
         return _inconclusive(run_dir, f"malformed case: {exc}")
 
-    # -- NOT_APPLICABLE is decided before anything runs, and recorded as a fact ------
-    applicability = _load_json(run_dir / "applicability.json")
-    not_applicable = isinstance(applicability, dict) and applicability.get("applicable") is False
-
     # -- I-5: which files does the manifest vouch for? ---------------------------------
     manifest_problems = verify_manifest(run_dir)
     untrusted = {problem.split(": ", 1)[0] for problem in manifest_problems if ": " in problem}
@@ -111,7 +107,16 @@ def evaluate(run_dir: str | Path, *, strict_latent: bool = False) -> dict[str, A
     lifecycle = trusted_json("lifecycle.json")
     transcript = load_transcript(agents, untrusted)
 
-    if not_applicable and not (taps or execs):
+    # NOT_APPLICABLE is a fact the runner records *instead of* launching anything.
+    # It is honoured only when the sealed manifest vouches for that record, the
+    # lifecycle says the target never started, and no evidence of a run exists.
+    # In every other situation the levels are evaluated as usual, so a planted
+    # or stale applicability file can never stand in for missing evidence.
+    applicability = trusted_json("applicability.json")
+    not_applicable = isinstance(applicability, dict) and applicability.get("applicable") is False
+    gut = lifecycle.get("gut") if isinstance(lifecycle, dict) else None
+    never_launched = isinstance(gut, dict) and gut.get("started") is False
+    if not_applicable and never_launched and not manifest_problems and not (taps or execs or agents):
         reason = str(applicability.get("reason", "the target cannot express this case"))
         level = {"verdict": NOT_APPLICABLE, "incomplete": [], "findings": []}
         return {

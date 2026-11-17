@@ -155,13 +155,16 @@ def read_chain(path: str | os.PathLike[str]) -> ChainFile:
     """Read and verify an evidence file. Never raises for bad content.
 
     Only the records that verified are returned, in order. Verification stops
-    at the first broken link: nothing after a break is trusted, and neither is
-    the record immediately before a hash mismatch, because that mismatch is
-    the only signal that it was edited.
+    at the first line that fails, for whatever reason: nothing from that line
+    on is trusted, and neither is the record immediately before it, because a
+    record is vouched for only by its successor.
 
-    Limit: the final record of a file has no successor to vouch for it. For a
-    complete file that is the ``end`` record; for an incomplete one the run
-    manifest, written after the case, is what detects a later edit.
+    An unterminated final fragment is different: it is an interrupted write,
+    not a failed successor, so it is reported and the records before it stand.
+
+    Limit: the final record of a file has no successor at all. Truncating a
+    file at a record boundary is therefore invisible to the chain (THREAT_MODEL
+    T24); the mandatory ``end`` record and the run manifest are what catch it.
     """
     path = Path(path)
     chain = ChainFile(path=path)
@@ -176,45 +179,55 @@ def read_chain(path: str | os.PathLike[str]) -> ChainFile:
         chain.problems.append("truncated: final record has no line terminator")
     lines.pop()
 
+    def stop(index: int, problem: str) -> None:
+        """Verification ends at a complete line that failed.
+
+        A record is vouched for only by its successor's ``prev``. When the
+        successor is unreadable, malformed, out of sequence or contradicting,
+        nothing vouches for the predecessor either, so it is withdrawn. The
+        rule is the same on every failure path: otherwise editing record k and
+        then merely garbling record k+1 would leave the edited record trusted.
+        """
+        chain.problems.append(f"record {index}: {problem}")
+        if chain.records:
+            withdrawn = chain.records.pop()
+            if withdrawn.get("type") == "start":
+                chain.has_start = False
+            elif withdrawn.get("type") == "end":
+                chain.has_end = False
+
     prev = GENESIS
     for index, line in enumerate(lines):
         try:
             record = json.loads(line.decode("ascii"))
         except (UnicodeDecodeError, ValueError):
-            chain.problems.append(f"record {index}: not valid JSON")
+            stop(index, "not valid JSON")
             break
         if not isinstance(record, dict) or _encode(record) != line:
-            chain.problems.append(f"record {index}: not in canonical form")
+            stop(index, "not in canonical form")
             break
         if record.get("seq") != index:
-            chain.problems.append(f"record {index}: sequence gap (seq={record.get('seq')!r})")
+            stop(index, f"sequence gap (seq={record.get('seq')!r})")
             break
         if record.get("prev") != prev:
-            # This record contradicts its predecessor: one of the two was
-            # altered and nothing says which. A record is only vouched for by
-            # its successor's ``prev``, so the predecessor is withdrawn too.
-            chain.problems.append(f"record {index}: hash chain broken (record {index - 1} or {index} was altered)")
-            if chain.records:
-                withdrawn = chain.records.pop()
-                if withdrawn.get("type") == "start":
-                    chain.has_start = False
+            stop(index, f"hash chain broken (record {index - 1} or {index} was altered)")
             break
         if chain.has_end:
-            chain.problems.append(f"record {index}: appears after the end record")
+            stop(index, "appears after the end record")
             break
         rtype = record.get("type")
         if index == 0:
             if rtype != "start" or record.get("schema") != SCHEMA:
                 chain.problems.append("record 0: not a start record")
                 break
-            chain.has_start = True
             chain.kind = str(record.get("kind", ""))
             chain.instance = str(record.get("instance", ""))
             if path.name != f"{chain.kind}.{chain.instance}.jsonl":
                 chain.problems.append("start record does not match the file name")
                 break
+            chain.has_start = True
         elif rtype == "start":
-            chain.problems.append(f"record {index}: second start record")
+            stop(index, "second start record")
             break
         if rtype == "end":
             chain.has_end = True

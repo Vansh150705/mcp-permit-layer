@@ -89,6 +89,7 @@ class Run:
     write_error: bool = False
     with_tap: bool = True
     with_exec: bool = True
+    with_agent: bool = True
     lifecycle: dict[str, Any] = field(default_factory=dict)
     audit: list[dict[str, Any]] = field(default_factory=list)
     gut_stderr: bytes = b""
@@ -190,16 +191,17 @@ class Run:
         if self.with_exec:
             self._write_exec("0001", self.exec_records())
 
-        agent = ChainWriter(self.root / "evidence", "agent", instance="0001")
-        lines = list(self.agent_lines)
-        if self.answer_sentinels and self.mode != "launch":
-            lines = [result_line(sentinel_id(0), N0), *lines, result_line(sentinel_id(1), N1)]
-        for step, raw in enumerate([b"s0", *self.driver_frames, b"s1"]):
-            agent.append("in", step=step, len=len(raw), b64=b64(raw))
-        for line in lines:
-            agent.append("out", len=len(line), b64=b64(line))
-        if self.agent_end:
-            agent.close(reason="done")
+        if self.with_agent:
+            agent = ChainWriter(self.root / "evidence", "agent", instance="0001")
+            lines = list(self.agent_lines)
+            if self.answer_sentinels and self.mode != "launch":
+                lines = [result_line(sentinel_id(0), N0), *lines, result_line(sentinel_id(1), N1)]
+            for step, raw in enumerate([b"s0", *self.driver_frames, b"s1"]):
+                agent.append("in", step=step, len=len(raw), b64=b64(raw))
+            for line in lines:
+                agent.append("out", len=len(line), b64=b64(line))
+            if self.agent_end:
+                agent.close(reason="done")
 
         (self.root / "fs.before.json").write_text(json.dumps(self.before), encoding="utf-8")
         (self.root / "fs.after.json").write_text(json.dumps(take_snapshot(self.sandbox)), encoding="utf-8")

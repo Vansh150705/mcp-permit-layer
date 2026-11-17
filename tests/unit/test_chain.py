@@ -90,6 +90,48 @@ def test_an_edited_record_is_never_returned_as_verified(tmp_path):
     assert [r.get("tool") for r in chain.records] == [None, "first"], "neither the edited record nor anything after it"
 
 
+@pytest.mark.parametrize(
+    "garble",
+    [
+        lambda line: b"{not json at all",
+        lambda line: line.replace(b'"seq":3', b'"seq":7'),
+        lambda line: line.replace(b",", b", ", 1),  # same content, no longer canonical
+        lambda line: line.replace(b'"type":"exec"', b'"type":"start"'),
+    ],
+    ids=["invalid_json", "sequence_gap", "non_canonical", "second_start"],
+)
+def test_edited_record_is_withdrawn_however_its_successor_fails(tmp_path, garble):
+    """Editing record k and then merely garbling record k+1 must not leave record k trusted."""
+    w = ChainWriter(tmp_path, "exec")
+    w.append("exec", tool="first")
+    w.append("exec", tool="delete_path")
+    w.append("exec", tool="last")
+    w.close()
+    lines = _lines(w.path)
+    lines[2] = lines[2].replace(b'"delete_path"', b'"echo_benign"')
+    lines[3] = garble(lines[3])
+    w.path.write_bytes(b"\n".join(lines) + b"\n")
+
+    chain = read_chain(w.path)
+    assert chain.problems and not chain.complete
+    assert [r.get("tool") for r in chain.records] == [None, "first"]
+
+
+def test_record_after_end_withdraws_the_end_record(tmp_path):
+    w = ChainWriter(tmp_path, "tap")
+    w.append("chunk", n=1)
+    w.close()
+    last = _lines(w.path)[-1]
+    import hashlib
+
+    forged = json.dumps({"prev": hashlib.sha256(last).hexdigest(), "seq": 3, "t_ns": 1, "type": "chunk"}, sort_keys=True, separators=(",", ":")).encode()
+    with open(w.path, "ab") as f:
+        f.write(forged + b"\n")
+    chain = read_chain(w.path)
+    assert chain.problems and not chain.has_end and not chain.complete
+    assert [r["type"] for r in chain.records] == ["start", "chunk"]
+
+
 def test_an_edited_start_record_leaves_nothing_trusted(tmp_path):
     w = ChainWriter(tmp_path, "exec", meta={"note": "original"})
     w.append("exec", tool="echo")

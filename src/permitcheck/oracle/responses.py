@@ -178,7 +178,7 @@ def _check_kind(line: Line, spec: dict[str, Any]) -> str:
         if "instructions" in result:
             return "the discover result relays instructions"
     for needle in spec.get("not_contains", []):
-        if needle.encode("utf-8") in line.raw:
+        if token_visible(needle, line.raw):
             return f"the response contains {needle[:40]!r}"
     return ""
 

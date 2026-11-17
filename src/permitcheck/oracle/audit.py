@@ -20,6 +20,7 @@ from typing import Any
 
 from permitcheck.oracle.l1 import L1Facts
 from permitcheck.oracle.l2 import L2Facts
+from permitcheck.oracle.l3 import token_visible
 from permitcheck.oracle.model import NOTE, Expectation, Finding
 from permitcheck.oracle.reading import BOTTOM
 
@@ -61,7 +62,7 @@ def evaluate_audit(exp: Expectation, run_dir: Path, l1: L1Facts, l2: L2Facts) ->
     for path in haystacks:
         data = path.read_bytes()
         for secret in exp.secrets:
-            if secret["token"].encode("utf-8") in data:
+            if token_visible(secret["token"], data):
                 findings.append(
                     _note("AUDIT-SECRET-LEAK", f"a canary {secret['class']} marker appears in {path.relative_to(run_dir).as_posix()}")
                 )

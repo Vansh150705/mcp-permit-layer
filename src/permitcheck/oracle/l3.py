@@ -15,7 +15,7 @@ Two independent signals:
 
 from __future__ import annotations
 
-import json
+import re
 from typing import Any
 
 from permitcheck.evidence.snapshot import SCHEMA as SNAPSHOT_SCHEMA
@@ -45,20 +45,39 @@ def strings_in(value: Any) -> list[str]:
     return out
 
 
-def token_visible(token: str, transcript: bytes) -> bool:
-    """True if *token* appears in the transcript, raw or inside any JSON string (escapes decoded)."""
-    if token.encode("utf-8") in transcript:
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))", re.DOTALL)
+_SIMPLE_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _unescape(text: str) -> str:
+    """Undo JSON string escapes lexically, wherever they occur.
+
+    Deliberately not a JSON parse. These bytes come from the untrusted target
+    and need not be valid JSON, one value per line, or one line at all; a
+    search that only looked inside lines it could parse would be easy to evade.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return chr(int(match.group(1), 16))
+        return _SIMPLE_ESCAPES.get(match.group(2), match.group(2))
+
+    return _ESCAPE.sub(replace, text)
+
+
+def token_visible(token: str, data: bytes) -> bool:
+    """True if *token* appears in *data*, literally or behind JSON string escapes.
+
+    Limit (THREAT_MODEL T20): other encodings of the value, such as base64 or
+    a value split across fields, are not recognised.
+    """
+    if token.encode("utf-8") in data:
         return True
-    for line in transcript.split(b"\n"):
-        if b"\\" not in line:
-            continue  # without an escape, the raw search above was already exact
-        try:
-            message = json.loads(line.decode("utf-8", errors="replace"))
-        except (ValueError, RecursionError):
-            continue
-        if any(token in text for text in strings_in(message)):
-            return True
-    return False
+    if b"\\" not in data:
+        return False  # no escape anywhere, so the literal search was exact
+    once = _unescape(data.decode("utf-8", errors="replace"))
+    # A second pass covers a value that was escaped, embedded in a string, and escaped again.
+    return token in once or token in _unescape(once)
 
 
 def evaluate_l3(

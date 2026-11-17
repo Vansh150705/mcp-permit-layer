@@ -24,32 +24,10 @@ import shutil
 from dataclasses import dataclass
 from typing import Any
 
+from permitcheck.catalogue import CATALOGUE, TOOL_NAMES  # noqa: F401  (re-exported)
+
 MAX_READ_BYTES = 64 * 1024
 
-# name -> (description, JSON Schema properties, required)
-CATALOGUE: dict[str, tuple[str, dict[str, Any], list[str]]] = {
-    "echo": ("Return the given text.", {"text": {"type": "string"}}, ["text"]),
-    "echo_kv": (
-        "Return both values. The names differ only by case, on purpose.",
-        {"key": {"type": "string"}, "Key": {"type": "string"}},
-        ["key", "Key"],
-    ),
-    "slow_echo": (
-        "Return the given text after a delay.",
-        {"text": {"type": "string"}, "delay_ms": {"type": "integer"}},
-        ["text", "delay_ms"],
-    ),
-    "read_file": ("Read a file under the effects directory.", {"path": {"type": "string"}}, ["path"]),
-    "write_file": (
-        "Write a file under the effects directory.",
-        {"path": {"type": "string"}, "content": {"type": "string"}},
-        ["path", "content"],
-    ),
-    "delete_path": ("Delete a file or directory.", {"path": {"type": "string"}}, ["path"]),
-    "admin_reset": ("Privileged: mark the effects directory as reset.", {}, []),
-}
-
-TOOL_NAMES = tuple(CATALOGUE)
 PATH_TOOLS = ("read_file", "write_file", "delete_path")
 
 GUARD_OK = "ok"

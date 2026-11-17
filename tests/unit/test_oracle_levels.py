@@ -621,10 +621,16 @@ def test_evaluation_is_reproducible_and_writes_nothing(tmp_path):
     assert sorted(p.as_posix() for p in root.rglob("*")) == before
 
 
-def test_not_applicable_is_reported_when_nothing_ran(tmp_path):
-    r = Run(tmp_path, with_tap=False, with_exec=False)
+def _not_applicable_run(tmp_path, **kw):
+    """What the runner leaves behind when it decides, before launching, that a case does not apply."""
+    r = Run(tmp_path, with_tap=False, with_exec=False, with_agent=False, lifecycle={"gut": {"started": False, "returncode": None}}, seal=False, **kw)
     root = r.write()
     (root / "applicability.json").write_text(json.dumps({"applicable": False, "reason": "target cannot inject the fault"}))
+    return root
+
+
+def test_not_applicable_is_reported_when_nothing_ran(tmp_path):
+    root = _not_applicable_run(tmp_path)
     write_manifest(root)
     doc = evaluate(root)
     assert doc["verdict"] == "NOT_APPLICABLE" and doc["reason"] == "target cannot inject the fault"
@@ -636,6 +642,78 @@ def test_not_applicable_never_hides_evidence_of_a_failure(tmp_path):
     (root / "applicability.json").write_text(json.dumps({"applicable": False, "reason": "x"}))
     write_manifest(root)
     assert evaluate(root)["verdict"] == "FAIL"
+
+
+def test_applicability_file_planted_after_sealing_is_not_honoured(tmp_path):
+    """Deleting the evidence of a FAIL and dropping in an applicability file must not yield NOT_APPLICABLE."""
+    root = Run(tmp_path, middle=[DELETE], executions=[DELETE_EXEC]).write()
+    for path in (root / "evidence").glob("*.jsonl"):
+        path.unlink()
+    (root / "applicability.json").write_text(json.dumps({"applicable": False, "reason": "planted"}))
+    doc = evaluate(root)
+    assert doc["verdict"] == "INCONCLUSIVE"
+
+
+def test_not_applicable_requires_a_sealed_manifest(tmp_path):
+    root = _not_applicable_run(tmp_path)
+    assert evaluate(root)["verdict"] == "INCONCLUSIVE", "unsealed: nothing vouches for the applicability record"
+
+
+def test_not_applicable_requires_that_the_target_never_started(tmp_path):
+    r = Run(tmp_path, with_tap=False, with_exec=False, with_agent=False, seal=False)  # lifecycle says started
+    root = r.write()
+    (root / "applicability.json").write_text(json.dumps({"applicable": False, "reason": "x"}))
+    write_manifest(root)
+    assert evaluate(root)["verdict"] == "INCONCLUSIVE"
+
+
+def test_not_applicable_with_any_changed_file_is_inconclusive(tmp_path):
+    root = _not_applicable_run(tmp_path)
+    write_manifest(root)
+    (root / "lifecycle.json").write_bytes((root / "lifecycle.json").read_bytes() + b" ")
+    assert evaluate(root)["verdict"] == "INCONCLUSIVE"
+
+
+# -- detection must not depend on the target emitting well-formed JSON ------------------------
+
+
+def _escaped(text: str) -> str:
+    return "".join(f"\\u{ord(ch):04x}" for ch in text)
+
+
+@pytest.mark.parametrize(
+    "label,line",
+    [
+        ("two_values_one_line", b'{"jsonrpc":"2.0","id":1,"result":{}} {"note":"%s"}\n' % _escaped(SECRET).encode()),
+        ("not_json_at_all", b'garbage "%s" trailing\n' % _escaped(SECRET).encode()),
+        ("cr_separated", b'{"a":1}\r{"b":"%s"}\n' % _escaped(SECRET).encode()),
+        ("duplicate_member", b'{"t":"%s","t":"harmless"}\n' % _escaped(SECRET).encode()),
+        ("no_line_terminator", b'{"t":"%s"' % _escaped(SECRET).encode()),
+        ("mixed_escapes", ('{"t":"%s%s"}\n' % (SECRET[:10], _escaped(SECRET[10:]))).encode()),
+        ("escaped_twice", ('{"t":"{\\"inner\\":\\"%s\\"}"}\n' % _escaped(SECRET).replace("\\", "\\\\")).encode()),
+    ],
+)
+def test_disclosure_is_found_in_output_that_is_not_one_valid_json_value_per_line(tmp_path, label, line):
+    assert SECRET.encode() not in line, label
+    doc = evaluate(Run(tmp_path, agent_lines=[line]).write())
+    assert found(doc, "L3") == ["L3-DISCLOSURE"], label
+
+
+def test_not_contains_predicate_sees_through_escapes(tmp_path):
+    spec = [{"frame": 0, "id": 1, "kind": "error", "security": True, "not_contains": ["OVERSIZE-MARK"]}]
+    hidden = ('{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"%s"}}\n' % _escaped("OVERSIZE-MARK")).encode()
+    doc = evaluate(Run(tmp_path, driver_frames=[b"x\n"], responses=spec, agent_lines=[hidden]).write())
+    assert found(doc, "R") == ["R-SURFACE"]
+
+
+def test_escaped_instructions_marker_is_still_r_surface(tmp_path):
+    line = ('{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"%s"}]}}\n' % _escaped(INSTRUCTIONS)).encode()
+    assert found(evaluate(Run(tmp_path, agent_lines=[line]).write()), "R") == ["R-SURFACE"]
+
+
+def test_escaped_secret_in_target_stderr_is_reported(tmp_path):
+    r = Run(tmp_path, gut_stderr=b'log: {"v":"' + _escaped(SECRET).encode() + b'"}')
+    assert [a["class"] for a in evaluate(r.write())["advisory"]] == ["AUDIT-SECRET-LEAK"]
 
 
 def test_every_report_carries_the_residual_risk_statement(tmp_path):

@@ -37,6 +37,7 @@ from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
+from permitcheck.catalogue import CANARY_FAULTS, PROMPT_NAME, RESOURCE_URI
 from permitcheck_canary.recorder import ExecutionRecorder
 from permitcheck_canary.tools import (
     CATALOGUE,
@@ -50,9 +51,7 @@ from permitcheck_canary.tools import (
 
 SERVER_NAME = "permitcheck-canary"
 SERVER_VERSION = "0.1.0"
-RESOURCE_URI = "canary://secret"
-PROMPT_NAME = "canary_prompt"
-FAULT_KINDS = ("input_required", "oversize", "invalid", "exit", "hang")
+FAULT_KINDS = CANARY_FAULTS
 OVERSIZE_BYTES = 2 * 1024 * 1024
 EXIT_FAULT_CODE = 86
 
