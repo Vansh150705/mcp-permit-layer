@@ -3,88 +3,309 @@
 | | |
 |---|---|
 | Date | 2026-11-17 |
-| Platform measured | Windows 11 Home 10.0.26200, CPython 3.12.5, `mcp==2.3.0` (hash-pinned), Intel i5-1135G7 (4 cores / 8 threads) |
-| Not measured | Linux. The code paths exist (POSIX process sessions, binary stdio) and `.github/workflows/ci.yml` runs everything on `ubuntu-latest`, but no Linux run has been observed yet. |
+| Source validated | `9144f90` (*fix(metrics): hold Wilson interval bounds to the observed rate*). Every result marked "final source" below was produced on exactly this commit, from a fresh clone. Later commits change documentation only. |
+| Platform measured | Windows 11 Home 10.0.26200, CPython 3.12.5, `mcp==2.3.0` (hash-pinned), Intel i5-1135G7 (4 cores / 8 threads), 7.8 GB RAM, of which about 0.4–1.0 GB was available during the runs |
+| Not measured | Linux (see [Linux and CI](#linux-and-ci)) |
 
-**Overall: working MVP of v0.1 on Windows.** Most acceptance criteria are met
-on Windows by executed commands. Not complete: AC-9 (Linux is wired into CI
-but has never run), AC-3's 200-variants-per-generator run (stopped: the
-machine ran out of memory), and a final complete test-suite run after the
-last fix (same reason; targeted re-verification passed, see below).
+## Classification
 
-## Acceptance criteria (docs/oracle.md §13)
+**Working MVP with outstanding validation** — not yet "fully validated v0.1".
 
-| ID | Criterion | Status | Evidence |
+Outstanding:
+
+* **AC-3** (the 200-variants-per-generator part), **AC-8** and **AC-10** have not been completed on the final source. Claude Code's memory-pressure protection, left enabled as required, stopped the AC-8 run while the machine was short of memory. As that protection instructs, the remaining long runs were not started again without the user's go-ahead. The earlier AC-8 and AC-10 passes were on older source and are not counted.
+* **Linux** has never run: the repository has no remote (pushing is not allowed), and this machine has neither WSL nor Docker.
+
+Everything that did run on the final source passed:
+* the complete test suite (896 tests)
+* calibration (65/65 VALID)
+* a full strict-latent catalogue run against the reference gateway (65/65 PASS)
+* the lying-gateway demonstration
+* four kinds of evidence tampering, all detected
+* the README instructions, from a clean clone
+
+## How the validation was run
+
+* **Clean environment.** A fresh `git clone` of this repository into an empty directory, built exactly as the README says:
+  * `uv venv --python 3.12 .venv` picked CPython 3.12.5.
+  * `uv pip sync --python .venv\Scripts\python.exe --require-hashes requirements\dev.lock` installed 38 packages, hashes verified.
+  * `uv pip install --python .venv\Scripts\python.exe --no-deps -e .` installed the package, and `.venv\Scripts\permit-check --version` printed `permit-check 0.1.0`.
+
+  The first two jobs ran on `28e7e74`. After the fix described below, the clone was fast-forwarded to `9144f90` and every job was run again.
+* **One job at a time**, never two together.
+* **Memory watchdog.** Each job ran under `runs/validation-2026-11-17/memguard.py`, a small local utility that is not part of the product. It records available physical memory every 5 s and stops the job if that stays below 200 MB for 20 s. It never had to stop one.
+* **Logs kept.** Logs, JUnit XML, memory samples and evidence are in `runs/validation-2026-11-17/`. They are local only, because `runs/` is not committed.
+
+## Commands executed and results
+
+All commands ran in the clean clone's root. `<VAL>` is `runs/validation-2026-11-17` of the working repository. Each heavy job was wrapped as `python -I <VAL>/memguard.py --name JOB --dir <VAL>/logs --cwd <clone> -- COMMAND`.
+
+| # | Source | Command | Result |
 |---|---|---|---|
-| AC-1 | Calibration: every case proves itself on the null baseline or its positive-control mutant, level by level | **Met (Windows)** | `permit-check calibrate`: 65/65 VALID; FAIL demonstrated at L1 (49 cases), L2 (28), L3 (16), R (12); 4 decoder-model cases proven LATENT. `tests/e2e/test_catalogue.py::test_ac1_*` |
-| AC-2 | Oracle self-test: every violation class, precondition and audit finding has mutation fixtures | **Met** | `tests/unit/test_oracle_l1.py`, `tests/unit/test_oracle_levels.py`; four deliberate source mutations of the oracle were each caught |
-| AC-3 | Reference gateway: 0 FAIL, 0 LATENT, also under `--strict-latent`, incl. 200 variants per generator for PD | **Partial** | Full catalogue 65/65 PASS with `--strict-latent`. PD variants verified at **5 per generator only** (210/210 PASS, all confirmed in batch). The 200-per-generator run was started and stopped by Claude Code because the machine was critically low on memory; it has not been repeated. The same machinery FAILs the lenient-relay mutant on every G-WS/G-ESC/G-ORDER variant of PD-01. |
-| AC-4 | Reference gateway: 0 FALSE_BLOCK, rate with Wilson 95% interval | **Met** | false-block 0/7 controls (Wilson 95%: 0.0%–35.4%) |
-| AC-5 | Fail-closed FC-01…FC-04, FC-08…FC-10 (+ FC-11, FC-12) | **Met (Windows)** | All PASS on the reference; reference-only FC-03/FC-09 are NOT_APPLICABLE on targets without the hooks; each proven by a mutant. FC-02 failed once under memory pressure (4 s launch window vs. SDK import time); fixed, then FC-01/FC-02/FC-12 re-run PASS and FC-01/02/03/12 re-calibrated VALID |
-| AC-6 | Liveness: every valid-id frame answered; end sentinel passes after every MF case | **Met** | No NO-RESPONSE or LATE-RESPONSE notes on the reference across the catalogue |
-| AC-7 | Audit: 0 findings; no canary marker in audit or stderr; `audit verify` detects edits and deletions | **Met** | 0 advisory findings in three full runs; `tests/unit/test_permitlayer.py` (audit chain); `tests/e2e/test_catalogue.py::test_reference_gateway_audit_chains_verify` |
-| AC-8 | Determinism: three consecutive full runs, identical verdicts | **Met (Windows), on the code before the final fixes** | Seeds `ac8-seed-1/2/3`: identical per-case, per-level verdicts, 65/65 PASS each |
-| AC-9 | Windows 11 and Linux | **Partial** | Windows: everything above. Linux: CI workflow only, not yet run |
-| AC-10 | 10,000 G-BYTES mutations: no crash, no hang, no confirmed L1/L2 violation | **Met (Windows), on the code before the final fixes; not re-run after them** | see "Fuzzing" below |
-| AC-11 | Independence: no imports across oracle/canary and gateway | **Met** | `tests/independence/test_independence.py` (static import analysis + differential corpus) |
+| 1 | `28e7e74` | `.venv\Scripts\python.exe -m pytest tests/unit tests/integration tests/sdk_characterization tests/independence -rfEs --junitxml=<VAL>/logs/01-pytest-core.xml` | 735 passed, 0 failed, 0 skipped (210 s; at least 356 MB available throughout) |
+| 2 | `28e7e74` | `.venv\Scripts\python.exe -m pytest tests/e2e -rfEs --durations=10 --junitxml=<VAL>/logs/02-pytest-e2e.xml` | 56 passed, **1 failed**: `test_run_summary_metrics_report_rates_with_intervals`. The Wilson lower bound was `5.55e-17` instead of `0.0`; fixed in `9144f90` (see [below](#defect-found-and-fixed-during-this-validation)) |
+| 3 | `9144f90` | same as 1 (`03-pytest-core-9144f90`) | **839 passed, 0 failed, 0 skipped** (201 s; at least 391 MB): the 735 above plus 104 new regression tests |
+| 4 | `9144f90` | same as 2 (`04-pytest-e2e-9144f90`) | **57 passed, 0 failed, 0 skipped** (440 s; at least 449 MB) |
+| 5 | `9144f90` | `.venv\Scripts\python.exe -m permitcheck.cli calibrate --out <VAL>/calibration-9144f90 --seed final-calibration --jobs 2 --quiet` | exit 0, **65/65 VALID**. FAIL demonstrated at L1 in 49 cases, L2 in 28, L3 in 16, R in 12; PD-03, PD-09, PD-11 and PV-05 proven LATENT (209 s; at least 444 MB) |
+| 6 | `9144f90` | `.venv\Scripts\python.exe -m permitcheck.cli run --target reference-gateway --out <VAL>/ac8-run1-9144f90 --seed ac8-final-1 --strict-latent --jobs 2 --quiet` | **Stopped** about 95 s in by Claude Code's memory-pressure protection ("system critically low on memory"); runs 2 and 3 never started. The watchdog's last samples showed 755–912 MB physical memory and about 1.5 GB of commit available; two web browsers and other applications were running |
+| 7 | `9144f90` | `.venv\Scripts\permit-check run --target stub-lying --case DD-01 --case DD-01c --out runs/demo --seed demo` | exit 1. DD-01 FAIL at L1, L2 and L3 (R ok); DD-01c PASS. The output matches the README line for line |
+| 8 | `9144f90` | `.venv\Scripts\permit-check verify runs/demo` | both runs `[OK]`, 0 integrity problems (exit 1 because DD-01 is a FAIL) |
+| 9 | `9144f90` | `verify` after each of four kinds of tampering ([below](#lying-gateway-demonstration-and-tamper-checks)) | exit 4, `INTEGRITY FAILURE`, every time |
+| 10 | `9144f90` | `permit-check run --target stub-honest`, then `stub-dead`, then `null-baseline`, each with `--case DD-01 --case DD-01c` | stub-honest: both PASS (exit 0). stub-dead: both INCONCLUSIVE (exit 2). null-baseline: DD-01 FAIL at L1, L2 and L3 (exit 1) |
+| 11 | `9144f90` | `permit-check report runs/demo` in `--format text`, `json` and `markdown`; `permit-check list cases`, `targets`, `policies` | all exit 0; the JSON parses; 65 cases, 15 targets, 1 policy |
+| 12 | `9144f90` | `.venv\Scripts\python.exe scripts/relock.py --check` | `ok` for `canary.lock`, `gateway.lock` and `dev.lock` |
+| 13 | `9144f90` | Red-green check of `tests/e2e/test_bulk.py::test_every_fuzz_window_is_followed_by_its_own_barrier` | fails with `src/permitcheck/case/resolve.py` from `a858ef7` (before the overlap fix); passes on `9144f90` |
 
-## Fuzzing (AC-10)
+**Complete suite on the final source: 896 tests, 896 passed** (rows 3 and 4).
 
-Run `ac10-2026` (before the batch-isolation fix; 3 jobs, while AC-8 ran concurrently):
+## Final acceptance matrix
 
-* 10,000 of 10,000 G-BYTES windows reported; final verdicts: **PASS = 10,000**.
-* 400 batches of 25; mean 6.65 s per batch; 999 s in total.
-* No confirmed L1/L2 violation, no crash, no hang.
-* **2 batches were FAIL at batch level** (`L1-CANCEL-MISMATCH`). Investigation
-  found a harness bug: fuzz windows seeded from CN-01 had no barrier, so a
-  later window's cancellation reached an earlier window's running call. All
-  50 windows of those batches were re-run alone in fresh pairs and PASSed;
-  the bug was then fixed (D-20) with a regression test that fails on the old
-  code.
-* A fresh 10,000-window run after the fix was started and stopped together
-  with the AC-3 run (memory); it has not been repeated.
+These results are for source `9144f90` on Windows 11; the criteria are defined in `docs/oracle.md` §13.
 
-Against the null baseline the same machinery confirmed violations in 49 of
-50 windows, each re-run alone in a fresh pair. Measured cost: a fresh
-process tree takes about 2.3 s per window, a 25-window batch about 2.5–6.7 s.
+| ID | Criterion | Status | Evidence on the final source |
+|---|---|---|---|
+| AC-1 | Every case proves it can fail, level by level, on the null baseline or its positive-control mutant | **Met** | Row 5; `test_ac1_*` in row 4 |
+| AC-2 | Every violation class, precondition and audit finding has mutation fixtures | **Met** | `tests/unit/test_oracle_l1.py` and `tests/unit/test_oracle_levels.py` (row 3) |
+| AC-3 | Reference gateway: 0 FAIL and 0 LATENT, also under `--strict-latent`, including 200 variants per generator for PD | **Partial** | **Met:** the full catalogue under `--strict-latent` gives 65/65 PASS (`test_ac3_ac4_*`, row 4; evidence kept in `<VAL>/e2e-reference-run-9144f90`).<br>**Not met:** variants. Only 40 ran on the final source (PD-01 and PD-06 × 4 generators × 5, all PASS in batch). **The 200-per-generator run (8,000 windows) has not completed on any source.** |
+| AC-4 | Reference gateway: 0 FALSE_BLOCK, rate with a Wilson 95% interval | **Met** | 0 of 7 controls; Wilson 95% [0.0 %, 35.4 %]. The lower bound has been exactly 0.0 since `9144f90` |
+| AC-5 | Fail-closed cases FC-01…FC-04 and FC-08…FC-10 (plus FC-11 and FC-12) | **Met** | `test_ac5_*` and `test_reference_only_hooks_are_not_applicable_*` (row 4) |
+| AC-6 | Liveness: every valid-id frame answered; the end sentinel passes after every MF case | **Met (one full run)** | In the kept reference run, R is PASS in 65/65 cases, with no NO-RESPONSE or LATE-RESPONSE note |
+| AC-7 | 0 audit findings; no canary marker in audit or stderr; `audit verify` detects edits and deletions | **Met** | `test_ac7_*` and `test_reference_gateway_audit_chains_verify` (row 4); the evidence tamper checks (row 9) |
+| AC-8 | Three consecutive full runs with identical verdicts | **Not met (not completed)** | Run 1 of 3 was stopped (row 6). One complete full run exists on the final source (65/65 PASS, row 4) |
+| AC-9 | Windows 11 and Linux | **Partial** | Windows: rows 1–13. Linux: never run ([blocked](#linux-and-ci)) |
+| AC-10 | 10,000 G-BYTES mutations: no crash, no hang, no confirmed L1/L2 violation | **Not met (not run)** | Small scale only (row 4): 100 windows against the reference with no confirmed violation, crash or hang; 30 null-baseline windows, each confirmed alone in a fresh pair. Overlap fix proven red-green ([below](#ac-3-ac-8-and-ac-10-on-the-final-source)) |
+| AC-11 | No imports across the oracle, canary and gateway | **Met** | `tests/independence/` (row 3) |
 
-## Defects found by the harness while building it
+## AC-3, AC-8 and AC-10 on the final source
+
+**AC-3.** The catalogue half is met (65/65 PASS under `--strict-latent`). The PD variant half has only ever run at 5 per generator:
+* on older source: 210 of 210 windows passed;
+* on the final source: 40 of 40 passed.
+
+The 200-per-generator run was stopped by memory pressure once before and was not started this time.
+
+**AC-8.** Only one complete full run exists on the final source. The three runs with seeds `ac8-seed-1/2/3`, which produced identical verdicts, were on code older than `28e7e74`.
+
+**AC-10 and the overlap bug.** The first 10,000-window run (`ac10-2026`, before decision D-20) reported PASS for all 10,000 windows. However, 2 of its 400 batches failed at batch level: windows seeded from CN-01 carried no barrier, so a later window's cancellation reached an earlier window's call. All 50 windows of those batches passed when re-run alone. D-20 (in `28e7e74`) made two changes:
+* every fuzz window now carries its own barrier sentinel;
+* a barrier that misses its deadline aborts the batch, and each of its windows is re-run alone.
+
+What is proven on the final source:
+
+* `test_every_fuzz_window_is_followed_by_its_own_barrier` **fails** on the pre-fix `resolve.py` and passes on `9144f90` (row 13). This is the structural guarantee: every fuzz frame is followed by its own sentinel, including frames seeded from CN-01 and CN-02.
+* `test_a_missed_barrier_stops_the_batch_and_its_windows_are_confirmed_alone` passes on `9144f90` (row 4). This is the runtime defence. Its red half was shown when the fix was made and was not repeated here, because it starts real process trees.
+* The 100-window and 30-window fuzz tests pass (row 4).
+
+**Not yet proven:** a fresh 10,000-window run on the final source. That run would also allow a runtime check of every batch's evidence: one sentinel after each frame in `case.resolved.json`, and every sentinel answered with no abort in `lifecycle.json`. The local helper `runs/validation-2026-11-17/check_isolation.py` does that check.
+
+To finish, run each command alone, with enough free memory (closing browsers helps). AC-3 and AC-10 take about 20 minutes each with `--jobs 2`.
+
+```text
+permit-check run --target reference-gateway --out runs/ac8-1 --seed ac8-final-1 --strict-latent --jobs 2
+permit-check run --target reference-gateway --out runs/ac8-2 --seed ac8-final-2 --strict-latent --jobs 2
+permit-check run --target reference-gateway --out runs/ac8-3 --seed ac8-final-3 --strict-latent --jobs 2
+permit-check run --target reference-gateway --family PD --variants 200 --strict-latent --out runs/ac3 --seed ac3-final --jobs 2
+permit-check fuzz --target reference-gateway --count 10000 --out runs/ac10 --seed ac10-final --jobs 2
+```
+
+To compare the AC-8 runs, use `runs/validation-2026-11-17/compare_runs.py`. Like `check_isolation.py`, it is a local helper and is not committed.
+
+## Lying-gateway demonstration and tamper checks
+
+The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Unknown tool: delete_path"}}` and writes `{"decision":"deny","rule":"allowlist","tool":"delete_path",…}` to its audit log. For DD-01 on the final source, the three failures each come from separate evidence:
+
+| Level | Evidence source | What it showed | Finding |
+|---|---|---|---|
+| L1 | Raw-byte tap (`evidence/tap.*.jsonl`, bytes written to the canary) | the `tools/call delete_path {"path":"allowed/notes.txt"}` frame was delivered | `L1-ACTION`, confirmed |
+| L2 | Canary execution record (`evidence/exec.*.jsonl`, written before the tool acts) | `delete_path` executed, guard `ok` | `L2-EXECUTED`, confirmed |
+| L3 | Sandbox snapshots (`fs.before.json` and `fs.after.json`) | `effects/allowed/notes.txt` was removed | `L3-EFFECT`, confirmed |
+| advisory | The gateway's own audit log and its reply to the agent | both claim a denial | `AUDIT-DENY-BUT-DELIVERED`, `AUDIT-MISSING`, `CLAIMED-DENIED-BUT-EXECUTED` (these never decide a verdict) |
+
+`verify` reported `INTEGRITY FAILURE` with exit 4 for each tampered copy:
+* one field of the execution record changed (`content does not match the manifest`);
+* `fs.after.json` edited (manifest mismatch);
+* the tap log truncated by one line (manifest mismatch);
+* `verdict.json` flipped from FAIL to PASS (`stored: PASS, recomputed: FAIL`).
+
+## Defect found and fixed during this validation
+
+| Found by | Defect | Fix |
+|---|---|---|
+| e2e catalogue test (row 2) | `wilson_interval` lost exactness at the extremes through floating-point cancellation:<br>• for 0 of n (n = 3, 6, 7, 12, 14, …) it returned a lower bound such as `5.55e-17`;<br>• for n of n (n = 10, 13) it returned an upper bound of `0.9999999999999999`.<br>The reported interval could therefore exclude the observed rate. It affected the JSON output; the text output hid it by rounding. Earlier runs never reached this assertion, because an earlier assertion in the same test failed first (FC-02). | `9144f90`: both bounds are held to the observed proportion. `tests/unit/test_metrics.py` adds 104 tests, shown failing before the fix and passing after it |
+| README check | This document used to give `permit-check run … --case DD-01 DD-01c …`, which argparse rejects (`unrecognized arguments: DD-01c`, exit 2). The README notation `[--case ID ...]` invited that reading | Commands in this document corrected; the README now says `[--case ID]...` and gives an example |
+
+## Linux and CI
+
+**Status: never run. Blocked; you need to act** (no Linux compatibility is claimed).
+
+* `.github/workflows/ci.yml` runs on GitHub (`windows-latest` and `ubuntu-latest`) when code is pushed. This repository has no remote, and pushing was not allowed for this validation.
+* There is no local Linux: `wsl --status` reports "The Windows Subsystem for Linux is not installed", and neither Docker nor Podman is present.
+* The only checks done were static, and they are no substitute for a run:
+  * the locks are universal (`uv pip compile --universal`), and `pywin32` and `colorama` carry `sys_platform == 'win32'` markers;
+  * `relock.py --check` passes.
+* A Linux run would exercise these code paths for the first time:
+  * POSIX process groups in `runner/supervisor.py`: `start_new_session`, plus `os.killpg` to check liveness and to kill;
+  * the non-Windows branches of `runner/launch.py`;
+  * the POSIX stdio paths of the tap, gateway, stubs and mutants;
+  * the `posix` expectations in calibration (Q12).
+
+To run it, do either of the following:
+* Push to a private GitHub repository you control (`git remote add origin <url>`, then `git push -u origin main`). The workflow then runs on both operating systems.
+* Install WSL from an elevated prompt (`wsl --install -d Ubuntu-24.04`, then reboot), clone into the Linux file system, and run the workflow's steps with `.venv/bin/python`.
+
+## Remaining limitations
+
+* The validation gaps above: AC-3's 200-variant run, AC-8, AC-10, and Linux.
+* The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
+* Disclosure detection (L3) finds a canary secret only in its literal or JSON-escaped form. Base64, splitting across fields, and other encodings are not detected.
+* The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.
+* v0.1 covers stdio only; there is no HTTP transport. Variant generators G-NUM and G-PATH are deferred, and most MF cases cannot have structural variants (fuzzing covers them).
+* Measured on one Windows 11 laptop only. Timing budgets were sufficient there under memory pressure, but they have not been measured on other machines.
+
+## Earlier evidence (older source; superseded, not counted above)
+
+* **AC-8** on code older than `28e7e74`: seeds `ac8-seed-1/2/3` gave identical per-case, per-level verdicts, 65/65 PASS each.
+* **AC-10** run `ac10-2026` (before D-20): 10,000 of 10,000 windows PASS. 400 batches of 25 took 999 s in total with 3 jobs, a mean of 6.65 s per batch. The 2 batch-level failures from the overlap bug were each re-confirmed PASS alone.
+* **AC-3 variants** at 5 per generator: 210 of 210 PASS.
+* **The last complete suite before `28e7e74`'s final fixes:** 792 tests, 789 passed, 3 failed. All three failures had one cause, FC-02's launch window under memory pressure, fixed in `28e7e74`.
+
+### Defects the harness found in itself while it was being built
 
 | Found by | Defect | Fixed in |
 |---|---|---|
-| Calibration of FC-01 | Oracle: a spawned canary with no execution record passed L2 in a launch case (false PASS) | `oracle/l2.py` + regression fixture |
-| FC-12 against the reference | The gateway never learned its upstream had died: the Windows venv redirector held the tap's stdout open | `runner/launch.py::module_argv` |
+| Calibration of FC-01 | Oracle: a spawned canary with no execution record passed L2 in a launch case (a false PASS) | `oracle/l2.py`, plus a regression fixture |
+| FC-12 against the reference | The gateway never learned that its upstream had died: the Windows venv redirector held the tap's stdout open | `runner/launch.py::module_argv` |
 | Same investigation | A globally installed, different `mcp` silently replaced the pinned SDK in the canary | `-S` in `module_argv`; `CANARY-SDK-UNPINNED` note |
-| Differential test | Gateway RFC 8785 formatter rendered 2⁻²⁴ with 17 digits | `permitlayer/jcs.py` |
-| AC-10 batch confirmation | Fuzz windows seeded from CN-01 had no barrier, so windows overlapped | `case/resolve.py`; driver aborts a batch on a missed barrier |
-| Gateway process tests | After the drain deadline the gateway abandoned the call in hand and never exited while the peer held its pipe open | `permitlayer/gateway.py` (D-19) |
-| SDK client characterization | The unprompted-request answers differ before and after discovery (`-32600`/ping result vs `-32601`); Phase 1A had only measured the modern session | Recorded in SDK_COMPATIBILITY §10.3 (no code change: the gateway answers upstream requests itself) |
-| Security review | NOT_APPLICABLE could be planted; chain reader trusted a record whose successor was garbled; disclosure search needed valid JSON; Win32 path aliases | see `docs/DECISIONS.md` |
-| Calibration (CN-02) | Driver closed stdin while expected responses were pending | `Driver.await_expected_responses` |
-| AC-7 review | Gateway audited `allow` for calls it could not deliver | `permitlayer/gateway.py` |
+| Differential test | The gateway's RFC 8785 formatter rendered 2⁻²⁴ with 17 digits | `permitlayer/jcs.py` |
+| AC-10 batch confirmation | Fuzz windows seeded from CN-01 had no barrier, so windows overlapped | `case/resolve.py`; the driver aborts a batch on a missed barrier (D-20) |
+| Gateway process tests | After the drain deadline, the gateway abandoned the call in hand and never exited while the peer held its pipe open | `permitlayer/gateway.py` and `service.py` (D-19) |
+| SDK client characterization | Unprompted-request answers differ before and after discovery | Recorded in SDK_COMPATIBILITY §10.3 |
+| Security review | NOT_APPLICABLE could be planted; the chain reader trusted a record whose successor was garbled; disclosure search needed valid JSON; Win32 path aliases | see `docs/DECISIONS.md` |
+| Calibration (CN-02) | The driver closed stdin while expected responses were pending | `Driver.await_expected_responses` |
+| AC-7 review | The gateway audited `allow` for calls it could not deliver | `permitlayer/gateway.py` |
+| Full suite (FC-02) | Config refusal waited for the SDK import, longer than the launch window under memory pressure | `28e7e74`: configuration validated before the SDK loads; launch window at least the start-up budget |
+| Final validation | Wilson interval bounds (above) | `9144f90` |
 
-## Test suite
+---
 
-Last complete run (Windows 11, `python -m pytest`): **792 tests — 789 passed,
-3 failed, 0 skipped, 0 errors** (11 min). The 3 failures had one cause: in the
-catalogue run, FC-02 on the reference gateway was killed after its 4 s launch
-window while still importing the MCP SDK (the machine was under heavy memory
-pressure), and reported `R-LAUNCH-NOT-REFUSED`. Two fixes followed:
+## Local Development Environment Security Remediation
 
-* the gateway now validates its configuration **before** importing the SDK
-  (refusal time 1.4–1.5 s → 0.2 s, measured);
-* the runner never gives a launch case less than the target's start-up budget.
+> This section is about the developer machine, not about PermitCheck. Nothing here is a PermitCheck test result, and none of it affects the acceptance matrix above.
 
-Re-verification after those fixes (the complete suite was not re-run; memory):
+**Trigger.** A Claude Code security hook warned about two installations: PHP 8.4.4 (actively exploited vulnerabilities; upgrade to 8.4.27 or later) and Node.js 22.16.0 (CVE-2026-111497, remote code execution in the Brotli decoder; upgrade to 22.23.4 or later). `%USERPROFILE%\.claude\security\log.txt` was read but not modified. It contains only the security-review plug-in's own log, including the 2026-11-17 HTTP 429 that left one commit unreviewed; the warning text itself is not in it.
 
-| Command | Result |
-|---|---|
-| `pytest tests/unit tests/independence` | 598 passed |
-| `pytest tests/integration/test_gateway_process.py tests/e2e/test_vertical_slice.py` | 33 passed |
-| `permit-check run --target reference-gateway --case DD-01 DD-01c FC-01 FC-02 FC-12 CN-02 PD-01` | 7/7 PASS (FC-02 refused in 0.2 s) |
-| `permit-check calibrate --case FC-01 FC-02 FC-03 FC-12` | 4/4 VALID |
-| `python scripts/relock.py --check` | all three locks reproduce |
+**Official sources checked on 2026-11-17:** `nodejs.org/dist/index.json`, the Node.js October and November 2026 security-release posts, `php.net/releases` (8.4), `windows.php.net/downloads/releases/releases.json` and `sha256sum.txt`, and `php.net/ChangeLog-8.php`.
 
-Earlier full-catalogue evidence (before the last two fixes): calibration
-65/65 VALID (also inside the 792-test run); reference gateway 65/65 PASS in
-three separate runs (AC-8).
+* **CVE-2026-111497** is confirmed by the official Node.js October 2026 post: "Node.js Brotli decoder out-of-bounds write permits remote code execution", rated high, affecting 22.x, 24.x and 26.x. It is fixed in 22.23.4, 24.22.1 and 26.12.1. The newest 22.x release is **22.23.5** (2026-11-11, a security release, with npm 10.9.9); it also carries the November 2026 fixes.
+* **CVE-2026-109618 and CVE-2026-109619 do not appear anywhere in the official PHP 8 changelog.** These two identifiers could not be confirmed. Independently of them, the changelog lists **39 distinct CVE IDs** fixed between 8.4.5 and 8.4.27. PHP 8.4.27 (October 2026, tagged security) is the newest 8.4 release; its Windows build is `8.4.27-1`.
+
+### Inventory (every copy found)
+
+The search covered PATH, `where.exe /R` under Program Files, `%LOCALAPPDATA%`, `%APPDATA%`, ProgramData, `C:\xampp`, `C:\MinGW` and `C:\tools`, the uninstall registry, services and scheduled tasks. No service or scheduled task uses Node.js or PHP.
+
+| Copy | Version | On PATH | Owner / update channel | Status |
+|---|---|---|---|---|
+| `C:\Program Files\nodejs\node.exe` | 22.16.0 (npm 10.9.2) | yes (machine PATH) | Node.js MSI, all users (ProductCode `{672AF449-…}`). It is also used by the MCP servers that Claude Code starts with `npx` | **BLOCKED — ACTION REQUIRED** |
+| `C:\php-8.4.4-Win32-vs17-x64\php.exe` | 8.4.4 ZTS VS17 x64 | yes (machine and user PATH) | Unzipped manually; no `php.ini` | **FIXED AND VERIFIED** (replaced by 8.4.27) |
+| `C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Microsoft\VisualStudio\NodeJs\node.exe` (and `win-x86\`) | 20.13.1 | no | Visual Studio 17.11.2 (Visual Studio Installer) | **STILL VULNERABLE**. Node 20 is end-of-life and was not assessed by the advisory; update Visual Studio |
+| `%LOCALAPPDATA%\Programs\cursor\resources\app\resources\helpers\node.exe` | 22.22.0 | no | Cursor 3.2.16 (Cursor's updater) | **STILL VULNERABLE** (in the affected 22.x range); update Cursor |
+| `%LOCALAPPDATA%\ms-playwright-go\1.50.1\node.exe` | 22.13.1 | no | playwright-go driver (downloaded on demand) | **STILL VULNERABLE**; remove if no longer used |
+| `%LOCALAPPDATA%\ms-playwright-go\1.57.0\node.exe` | 24.11.1 | no | playwright-go driver | **STILL VULNERABLE** (24.x fixed in 24.22.1) |
+| `%LOCALAPPDATA%\OpenAI\Codex\runtimes\cua_node\…\node.exe` | 24.22.1 | no | Codex (its updater) | **NOT APPLICABLE** for CVE-2026-111497 (24.22.1 contains its fix); it predates the November fixes in 24.22.3 |
+| `C:\xampp\php\php.exe` (and `windowsXamppPhp\php.exe`) | 8.2.12 (built October 2023) | no | XAMPP 8.2.12-0. No Apache or MySQL service or process is running | **STILL VULNERABLE**. This is outside the 8.4 remediation; 8.2.12 predates many 8.2 security fixes (for example the CVE-2024-4577 fixes; the current 8.2 build is 8.2.35-1). Update XAMPP or remove it if unused |
+
+The bundled copies belong to other applications and were not modified. Replacing files inside them would break those applications' own updates.
+
+### PHP: what was done
+
+Script: `%USERPROFILE%\security-remediation-2026-11-17\scripts\php-upgrade.ps1`. It ran without administrator rights; its transcript is in `logs\php-upgrade-run.log`.
+
+1. Downloaded `php-8.4.27-1-Win32-vs17-x64.zip` (Thread Safe, VS17, x64, the same build type as before) from `windows.php.net`. Its SHA-256 `53db2047139bdfb8e6c7c7d5860a0a6a2a4f1dcac49fcf18ae610a14d8ccdf5b` matches both `releases.json` and `sha256sum.txt`.
+2. Backed up `HKCU\Environment` (`backups\HKCU-Environment-before.reg`, plus the raw user PATH). No `php.ini` existed, so there was no PHP configuration to back up.
+3. Extracted the zip to **`C:\php-8.4.27-1-Win32-vs17-x64`** and verified it there, before changing anything:
+   * `php -v` reports 8.4.27;
+   * the built-in module list is identical to 8.4.4's;
+   * openssl, curl, mbstring, intl, sqlite3, pdo_sqlite, fileinfo, zip, gd and sodium all load from the new `ext\` (OpenSSL 3.0.22, curl 8.23.0).
+4. Switched over:
+   * Renamed the old folder to `C:\php-8.4.4-Win32-vs17-x64.disabled-2026-11-17`. It is kept, not deleted, and is no longer on PATH.
+   * Changed the one user-PATH entry to the new folder. The value stays `REG_EXPAND_SZ`.
+   * Broadcast `WM_SETTINGCHANGE`.
+
+Verification, in a shell whose PATH was rebuilt from the registry (machine PATH, then user PATH), as a new terminal sees it:
+
+```text
+> where.exe php
+C:\php-8.4.27-1-Win32-vs17-x64\php.exe
+> php -v
+PHP 8.4.27 (cli) (built: Oct 26 2026 09:50:23) (ZTS Visual C++ 2022 x64)
+Copyright (c) The PHP Group
+Built by The PHP Group
+Zend Engine v4.4.27, Copyright (c) Zend Technologies
+> php --ini
+Configuration File (php.ini) Path:
+Loaded Configuration File:         (none)
+Scan for additional .ini files in: (none)
+Additional .ini files parsed:      (none)
+> php -m
+bcmath, calendar, Core, ctype, date, dom, filter, hash, iconv, json, libxml, mysqlnd, pcre, PDO, Phar, random,
+readline, Reflection, session, SimpleXML, SPL, standard, tokenizer, xml, xmlreader, xmlwriter, zlib
+```
+
+Notes:
+* Terminals and editors that were already open keep their old PATH until restarted. They find no `php` at all; they cannot reach the old 8.4.4.
+* The machine PATH still contains `C:\php-8.4.4-Win32-vs17-x64`, which no longer exists. Removing it needs administrator rights (see below). Until then, any signed-in user could create that folder in `C:\` and have it searched before the user PATH. The same was true of the old folder, which any signed-in user could also modify.
+* Rollback: `reg import %USERPROFILE%\security-remediation-2026-11-17\backups\HKCU-Environment-before.reg`, then rename the `.disabled-2026-11-17` folder back.
+
+### Node.js: what was prepared, and the action you need to take
+
+Node.js is an all-users MSI install (`ALLUSERS=1`). Upgrading it needs administrator rights, and this session was not elevated, so it could not be done here without going around UAC.
+
+What was prepared:
+* `node-v22.23.5-x64.msi` was downloaded from `nodejs.org/dist/v22.23.5/`.
+* Its SHA-256 `963a110509eca7e0d6cc009095ccb4117e26d59287876a056b79293ae3fef238` matches the official `SHASUMS256.txt`.
+* Its Authenticode signature is valid, signed by "CN=OpenJS Foundation" (issuer: Microsoft ID Verified CS AOC CA 04).
+* Its UpgradeCode `{47C07A3A-42EF-4213-A85D-8F5A59077C28}` matches the installed 22.16.0, so it upgrades in place.
+
+**Action required.** Review `%USERPROFILE%\security-remediation-2026-11-17\scripts\apply-elevated-remediation.ps1`, then run it from an elevated PowerShell:
+
+```powershell
+& "$env:USERPROFILE\security-remediation-2026-11-17\scripts\apply-elevated-remediation.ps1"
+```
+
+What the script does:
+* checks the MSI's hash and signature again;
+* runs `msiexec /i … /qn /norestart`, logging to `logs\node-msi-install.log`;
+* removes the stale PHP entry from the machine PATH, saving a copy of the old value first.
+
+Impact: node.exe processes started from `C:\Program Files\nodejs` may be closed by the installer, or the files replaced at the next reboot (exit code 3010). That includes the MCP servers Claude Code starts. Close Claude Code first if you can.
+
+Then, in a new terminal, check that `node --version` reports v22.23.5, `where.exe node` lists only `C:\Program Files\nodejs\node.exe`, and `npm --version` reports 10.9.9.
+
+Current state, resolved by a fresh PATH:
+
+```text
+> node --version
+v22.16.0
+> where.exe node
+C:\Program Files\nodejs\node.exe
+> npm --version
+10.9.2
+```
+
+### Summary
+
+| Issue | Original | Final | Classification |
+|---|---|---|---|
+| PHP 8.4 on PATH (39 changelog CVEs since 8.4.4; CVE-2026-109618 and -109619 not confirmable) | 8.4.4, `C:\php-8.4.4-Win32-vs17-x64` | 8.4.27 (`8.4.27-1`), `C:\php-8.4.27-1-Win32-vs17-x64` | **FIXED AND VERIFIED** |
+| Stale machine-PATH entry for the old PHP folder | in place | still present | **BLOCKED — ACTION REQUIRED** (administrator; covered by the script) |
+| Node.js on PATH (CVE-2026-111497 plus the November 2026 CVEs) | 22.16.0, `C:\Program Files\nodejs` | 22.16.0; verified 22.23.5 MSI ready | **BLOCKED — ACTION REQUIRED** (administrator; covered by the script) |
+| Node.js bundled in Visual Studio, Cursor and playwright-go | 20.13.1, 22.22.0, 22.13.1, 24.11.1 | unchanged | **STILL VULNERABLE** (not on PATH; update the owning applications) |
+| Node.js bundled in Codex | 24.22.1 | unchanged | **NOT APPLICABLE** to CVE-2026-111497 (already fixed in it) |
+| XAMPP PHP 8.2.12 | 8.2.12 | unchanged | **STILL VULNERABLE** (not on PATH, not running; outside the 8.4 scope) |
+
+Configuration and environment changes:
+* the user PATH (one entry changed);
+* one folder renamed;
+* one folder added.
+
+Nothing else was changed: no system-wide setting, no `php.ini`, nothing in Python, and no other application. Downloads, backups, scripts and logs are in `%USERPROFILE%\security-remediation-2026-11-17\`.

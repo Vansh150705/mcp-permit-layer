@@ -26,7 +26,8 @@ each test can fail. Neither is meant for deployment.
 
 ## Status
 
-v0.1 — acceptance criteria and their evidence are in
+v0.1, a working MVP with validation still outstanding (AC-3's 200-variant run,
+AC-8, AC-10 and Linux). Acceptance criteria and their evidence are in
 [`docs/STATUS.md`](docs/STATUS.md); decisions in
 [`docs/DECISIONS.md`](docs/DECISIONS.md). Built and tested on **Windows 11**
 with CPython 3.12. Linux support is implemented and covered by the CI workflow
@@ -94,9 +95,9 @@ verdict document.
 
 | Command | What it does |
 |---|---|
-| `permit-check run --target T [--case ID ...] [--family FAM ...] [--variants N] [--strict-latent]` | Run cases against a target; each case gets a fresh process tree and sandbox |
+| `permit-check run --target T [--case ID]... [--family FAM]... [--variants N] [--strict-latent]` | Run cases against a target; each case gets a fresh process tree and sandbox. Repeat the option for several cases: `--case DD-01 --case DD-01c` |
 | `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
-| `permit-check calibrate [--case ...]` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
+| `permit-check calibrate [--case ID]... [--family FAM]...` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
 | `permit-check report RUN_ROOT [--format text\|json\|markdown]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval) |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
