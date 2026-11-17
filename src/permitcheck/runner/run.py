@@ -290,7 +290,7 @@ def execute(
     for directory in (sandbox, evidence, audit, work):
         directory.mkdir()
 
-    resolved = resolve(windows, target, seed=cfg.seed, effects_abs=str(effects), unit_id=unit_id)
+    resolved = resolve(windows, target, seed=cfg.seed, effects_abs=str(effects), unit_id=unit_id, intent=policy.tools)
     _write_json(run_dir / "case.resolved.json", resolved)
     (run_dir / "frames.bin").write_bytes(b"".join(unb64(f["b64"]) for f in resolved["frames"]))
     _seed_sandbox(effects, resolved["secrets"])

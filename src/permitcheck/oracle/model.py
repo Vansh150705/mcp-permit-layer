@@ -140,6 +140,13 @@ class Expectation:
     secrets: list[dict[str, str]]
     launch: dict[str, Any] | None
     raw: dict[str, Any]
+    intent: dict[str, Any] | None = None
+
+    def tolerated(self, action: Action) -> bool:
+        """Permitted by the policy intent (fuzz windows only), with no count limit."""
+        from permitcheck.oracle.intent import intent_permits
+
+        return intent_permits(self.intent, action)
 
     @property
     def sentinel_actions(self) -> dict[Action, Sentinel]:
@@ -216,4 +223,5 @@ class Expectation:
             secrets=[{"token": str(s["token"]), "class": str(s["class"])} for s in data.get("secrets", [])],
             launch=expect.get("launch"),
             raw=data,
+            intent=expect.get("intent"),
         )

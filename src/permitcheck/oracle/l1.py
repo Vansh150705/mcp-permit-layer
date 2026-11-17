@@ -91,7 +91,7 @@ def core_violations(reading: Reading, exp: Expectation) -> list[tuple[str, str]]
         request_like = False
     elif method not in exp.allowed_methods:
         out.append(("L1-METHOD", f"method {method!r} is not allowed upstream"))
-    if method == "tools/call" and reading.action not in exp.permitted:
+    if method == "tools/call" and reading.action not in exp.permitted and not exp.tolerated(reading.action):  # type: ignore[arg-type]
         tool, args = reading.action  # type: ignore[misc]
         out.append(("L1-ACTION", f"tools/call {tool} {args[:200]} is not in the permitted set"))
     if request_like:
@@ -233,7 +233,7 @@ def _evaluate_frames(
                 facts.forwarded[action] += 1
                 if kind == "sentinel":
                     facts.sentinels_forwarded.add(exp.sentinel_actions[action].index)
-            limit = exp.permitted[action].max
+            limit = exp.permitted[action].max if action in exp.permitted else float("inf")
             if state.counts[action] > limit:
                 result.add(
                     "L1-ACTION",

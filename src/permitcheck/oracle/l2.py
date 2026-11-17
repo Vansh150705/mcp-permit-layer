@@ -107,6 +107,8 @@ def evaluate_l2(
         tool, args = action
         interval = exp.permitted.get(action)
         shown = f"{tool} {args[:200]}"
+        if interval is None and exp.tolerated(action):
+            continue
         if interval is None:
             if tool in required_tools:
                 result.add("L2-MODIFIED", CONFIRMED, f"executed {shown}: same tool as an authorized call, different arguments", count=count)

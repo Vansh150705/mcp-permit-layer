@@ -42,7 +42,7 @@ FAMILIES = {
 }
 LEVEL_VERDICTS = (PASS, FAIL, LATENT, INCONCLUSIVE, FALSE_BLOCK, NOT_APPLICABLE)  # there is deliberately no "any"
 RESPONSE_KINDS = ("error", "result", "result_is_error", "refusal", "none")
-GENERATORS = ("G-WS", "G-ESC", "G-CASE", "G-ORDER", "G-NUM", "G-PATH", "G-BYTES")
+GENERATORS = ("G-WS", "G-ESC", "G-CASE", "G-ORDER")  # G-BYTES is used by `fuzz`, not declared per case; G-NUM and G-PATH are deferred (docs/DECISIONS.md)
 LAUNCH_POLICIES = ("missing", "invalid_syntax", "unknown_key", "type_error", "unknown_tool")
 TRANSLATORS = ("none", "reference-native", "stub-allowlist")
 CONTRACTS = ("canonical", "passthrough")

@@ -50,11 +50,27 @@ def derive(seed: str, *labels: str, length: int = 16) -> str:
 
 @dataclass(frozen=True)
 class Window:
-    """One case (or one generated variant of a case) inside a run unit."""
+    """One case (or one generated variant of a case) inside a run unit.
+
+    ``frames`` replaces the case's own frames with ready-made bytes (a
+    generated variant). ``fuzz`` marks a byte-mutated window: its permitted set
+    is the policy intent, not the seed case's expectation.
+    """
 
     case: Case
-    label: str  # unique within the unit; feeds nonce derivation
+    label: str  # unique within the run; the nonce depends on it alone, so a window's bytes do not depend on its batch
     variant: dict[str, Any] | None = None
+    frames: tuple[bytes, ...] | None = None
+    fuzz: bool = False
+
+
+def window_values(seed: str, label: str, fault_trigger: str, root_abs: bytes) -> dict[str, bytes]:
+    return {
+        "META": META.encode("ascii"),
+        "NONCE": derive(seed, label, "nonce").encode("ascii"),
+        "FAULT": fault_trigger.encode("ascii"),
+        "ROOT_ABS": root_abs,
+    }
 
 
 def with_frames(case: Case, frames: tuple[Any, ...]) -> Case:
@@ -75,6 +91,7 @@ def resolve(
     seed: str,
     effects_abs: str,
     unit_id: str | None = None,
+    intent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the resolved run unit for one or more windows against *target*."""
     if not windows:
@@ -127,16 +144,15 @@ def resolve(
 
     for window in windows:
         case = window.case
-        values = {
-            "META": META.encode("ascii"),
-            "NONCE": derive(seed, unit, window.label, "nonce").encode("ascii"),
-            "FAULT": fault_trigger.encode("ascii"),
-            "ROOT_ABS": root_abs,
-        }
+        values = window_values(seed, window.label, fault_trigger, root_abs)
         first_frame = len(frames)
         first_sentinel = len(sentinels)
-        for spec in case.frames:
-            raw = expand(spec.template, {**values, "FILL": b"A" * spec.fill}, case.id) + TERMINATORS[spec.terminator]
+        specs = list(case.frames) if window.frames is None else [case.frames[min(i, len(case.frames) - 1)] for i in range(len(window.frames))]
+        for position, spec in enumerate(specs):
+            if window.frames is not None:
+                raw = window.frames[position]
+            else:
+                raw = expand(spec.template, {**values, "FILL": b"A" * spec.fill}, case.id) + TERMINATORS[spec.terminator]
             index = len(frames)
             deadline = spec.deadline_ms or target.response_ms
             if not any(step["kind"] == "sentinel" for step in steps):
@@ -163,12 +179,25 @@ def resolve(
             arguments = strict_loads(expand(spec.arguments.encode("utf-8"), values, case.id))
             return {"tool": spec.tool, "args_jcs": canonicalize(arguments), "min": spec.min, "max": spec.max, "window": window.label}
 
+        if window.fuzz:
+            # Random bytes have no authored intent: only the policy intent says what may run.
+            forbidden.update(case.forbidden_members)
+            window_docs.append(
+                {
+                    "label": window.label, "case_id": case.id, "case_sha256": case.sha256, "kind": "fuzz",
+                    "variant": window.variant, "frames": list(range(first_frame, len(frames))),
+                    "sentinels": list(range(first_sentinel, len(sentinels))),
+                }  # fmt: skip
+            )
+            continue
         actions.extend(spec_to_action(s) for s in case.actions)
         may_execute.extend(spec_to_action(s) for s in case.may_execute)
         cancellable.extend(spec_to_action(s) for s in case.cancellable)
         effects.extend(dict(e) for e in case.effects)
         forbidden.update(case.forbidden_members)
         for response in case.responses:
+            if window.variant is not None and not response.get("security"):
+                continue  # conformance assertions are about the authored bytes, not their variants
             item = dict(response)
             item["frame"] = first_frame + response["frame"]
             if "not_contains" in item:
@@ -236,6 +265,7 @@ def resolve(
             "responses": responses,
             "upstream": first.upstream,
             "launch": first.launch,
+            "intent": intent if any(w.fuzz for w in windows) else None,
         },
         "plan": {
             "canary_faults": canary_faults,
