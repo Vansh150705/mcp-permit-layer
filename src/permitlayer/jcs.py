@@ -9,6 +9,7 @@ that both produce the same bytes.
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from typing import Any
 
 _SAFE = 2**53 - 1
@@ -36,13 +37,31 @@ def _quote(text: str) -> str:
 
 
 def _shortest_digits(value: float) -> tuple[str, int]:
-    """(digits, exponent) with value == 0.<digits> × 10**exponent, digits minimal."""
+    """(digits, exponent) with value == 0.<digits> × 10**exponent, digits minimal (ECMAScript Number::toString).
+
+    At each length k, the correctly rounded k-digit string is not always the
+    only candidate: when the exact value lies halfway, half-even rounding may
+    pick a neighbour that does not round-trip while the other one does (found
+    by the differential test against the oracle: 2**-24). So both neighbours
+    are tried, and among those that round-trip the one closest to the exact
+    value wins, ties going to the even digit string.
+    """
+    exact = Decimal(value)
     for precision in range(17):
-        text = format(value, f".{precision}e")
-        if float(text) == value:
-            mantissa, exponent = text.split("e")
-            digits = mantissa.replace(".", "").rstrip("0") or "0"
-            return digits, int(exponent) + 1
+        mantissa, exponent = format(value, f".{precision}e").split("e")
+        sign_free = mantissa.replace(".", "")
+        base = int(sign_free)
+        scale = int(exponent) - precision
+        candidates = []
+        for digits in (base - 1, base, base + 1):
+            if digits <= 0 or len(str(digits)) != precision + 1:
+                continue
+            if float(f"{digits}e{scale}") == value:
+                candidates.append((abs(Decimal(digits).scaleb(scale) - exact), digits % 2, digits))
+        if candidates:
+            digits = min(candidates)[2]
+            text = str(digits).rstrip("0") or "0"
+            return text, scale + precision + 1
     raise CanonicalizationError("number does not round-trip")  # unreachable for finite doubles
 
 
