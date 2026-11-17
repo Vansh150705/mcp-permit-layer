@@ -74,6 +74,45 @@ def test_edited_record_breaks_the_chain(tmp_path):
     assert not chain.complete
 
 
+def test_an_edited_record_is_never_returned_as_verified(tmp_path):
+    """The edit is only detectable at the next record, so the edited one must be withdrawn."""
+    w = ChainWriter(tmp_path, "exec")
+    w.append("exec", tool="first")
+    w.append("exec", tool="delete_path")
+    w.append("exec", tool="last")
+    w.close()
+    lines = _lines(w.path)
+    lines[2] = lines[2].replace(b'"delete_path"', b'"echo_benign"')
+    w.path.write_bytes(b"\n".join(lines) + b"\n")
+
+    chain = read_chain(w.path)
+    assert chain.problems
+    assert [r.get("tool") for r in chain.records] == [None, "first"], "neither the edited record nor anything after it"
+
+
+def test_an_edited_start_record_leaves_nothing_trusted(tmp_path):
+    w = ChainWriter(tmp_path, "exec", meta={"note": "original"})
+    w.append("exec", tool="echo")
+    w.close()
+    lines = _lines(w.path)
+    lines[0] = lines[0].replace(b"original", b"tampered")
+    w.path.write_bytes(b"\n".join(lines) + b"\n")
+    chain = read_chain(w.path)
+    assert chain.problems and chain.records == [] and not chain.has_start
+
+
+def test_an_interrupted_final_write_keeps_the_records_before_it(tmp_path):
+    """A partial last line is an interrupted write, not a contradiction of its predecessor."""
+    w = ChainWriter(tmp_path, "exec")
+    w.append("exec", tool="delete_path")
+    w.append("exec", tool="echo")
+    data = w.path.read_bytes()
+    w.path.write_bytes(data[:-25])
+    chain = read_chain(w.path)
+    assert chain.problems and not chain.complete
+    assert [r.get("tool") for r in chain.records] == [None, "delete_path"]
+
+
 def test_deleted_record_is_detected(tmp_path):
     w = ChainWriter(tmp_path, "exec")
     for _ in range(3):

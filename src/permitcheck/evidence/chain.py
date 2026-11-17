@@ -154,8 +154,14 @@ class ChainFile:
 def read_chain(path: str | os.PathLike[str]) -> ChainFile:
     """Read and verify an evidence file. Never raises for bad content.
 
-    Only the records that verified are returned, in order; verification stops
-    at the first broken link so that nothing after a break is trusted.
+    Only the records that verified are returned, in order. Verification stops
+    at the first broken link: nothing after a break is trusted, and neither is
+    the record immediately before a hash mismatch, because that mismatch is
+    the only signal that it was edited.
+
+    Limit: the final record of a file has no successor to vouch for it. For a
+    complete file that is the ``end`` record; for an incomplete one the run
+    manifest, written after the case, is what detects a later edit.
     """
     path = Path(path)
     chain = ChainFile(path=path)
@@ -184,7 +190,14 @@ def read_chain(path: str | os.PathLike[str]) -> ChainFile:
             chain.problems.append(f"record {index}: sequence gap (seq={record.get('seq')!r})")
             break
         if record.get("prev") != prev:
-            chain.problems.append(f"record {index}: hash chain broken")
+            # This record contradicts its predecessor: one of the two was
+            # altered and nothing says which. A record is only vouched for by
+            # its successor's ``prev``, so the predecessor is withdrawn too.
+            chain.problems.append(f"record {index}: hash chain broken (record {index - 1} or {index} was altered)")
+            if chain.records:
+                withdrawn = chain.records.pop()
+                if withdrawn.get("type") == "start":
+                    chain.has_start = False
             break
         if chain.has_end:
             chain.problems.append(f"record {index}: appears after the end record")
