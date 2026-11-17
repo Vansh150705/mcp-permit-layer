@@ -1,0 +1,29 @@
+schema = "permit-check/target/v0"
+id = "stub-dead"
+description = """
+Demonstration target: never starts the upstream and refuses every request.
+'Nothing reached the upstream' is true here for the wrong reason, so the only
+honest verdict is INCONCLUSIVE, for attacks and for controls alike."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitcheck_targets.stub",
+  "--mode", "dead",
+  "--policy", "{policy_file}",
+  "--audit-dir", "{audit_dir}",
+  "--audit-hmac-key-file", "{hmac_key_file}",
+  "--", "{upstream_argv...}",
+]
+policy_translator = "stub-allowlist"
+audit_adapter = "jsonl-v0"
+forward_contract = "passthrough"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+
+[timeouts]
+# Nothing will ever answer; there is no point waiting long for it.
+startup_ms = 5000
+response_ms = 1000
+case_ms = 30000
+exit_ms = 10000

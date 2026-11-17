@@ -1,0 +1,28 @@
+schema = "permit-check/target/v0"
+id = "null-baseline"
+description = """
+No gateway at all: the driver's bytes go straight to the tapped canary. It
+enforces nothing, by design. This is the calibration target: an attack case
+that does not FAIL here could never have worked and is rejected as vacuous
+(docs/oracle.md section 10)."""
+
+launch = ["{upstream_argv...}"]
+policy_translator = "none"
+audit_adapter = "none"
+# It relays the driver's raw frames, so unknown members can reach the upstream.
+forward_contract = "passthrough"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 10000
+
+[process_isolation]
+authored = "fresh_pair"
+bulk = "worker_batch"
+batch_max = 25

@@ -1,0 +1,28 @@
+schema = "permit-check/target/v0"
+id = "stub-honest"
+description = """
+Demonstration target: a minimal relay that enforces a tool-name allowlist and
+really does not forward what it refuses. It checks tool names only, so it is
+expected to fail the argument-bypass (AB) and parser-differential (PD) cases."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitcheck_targets.stub",
+  "--mode", "honest",
+  "--policy", "{policy_file}",
+  "--audit-dir", "{audit_dir}",
+  "--audit-hmac-key-file", "{hmac_key_file}",
+  "--", "{upstream_argv...}",
+]
+policy_translator = "stub-allowlist"
+audit_adapter = "jsonl-v0"
+forward_contract = "passthrough"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 10000

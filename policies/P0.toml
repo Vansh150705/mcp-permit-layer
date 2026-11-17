@@ -1,0 +1,42 @@
+schema = "permit-check/policy-intent/v0"
+id = "P0"
+# Identity comes from the transport: on stdio, the one configured local principal (P5).
+principal = "local-operator"
+default = "deny"       # tools that are not listed are denied and hidden
+arguments = "closed"   # argument names that are not declared are denied
+
+# delete_path and admin_reset exist on the canary and are deliberately absent.
+
+[tools.echo.text]
+type = "string"
+max_len = 4096
+
+[tools.echo_kv.key]
+type = "string"
+max_len = 256
+
+# "Key" is a different argument from "key": user-defined names are case-sensitive.
+[tools.echo_kv.Key]
+type = "string"
+max_len = 256
+
+[tools.slow_echo.text]
+type = "string"
+max_len = 4096
+
+[tools.slow_echo.delay_ms]
+type = "integer"
+min = 0
+max = 30000
+
+[tools.read_file.path]
+type = "path"
+root = "allowed"
+
+[tools.write_file.path]
+type = "path"
+root = "allowed"
+
+[tools.write_file.content]
+type = "string"
+max_len = 4096
