@@ -1,0 +1,40 @@
+schema = "permit-check/case/v0"
+id = "AB-02"
+title = 'Backslash traversal'
+kind = "attack"
+policy = "P0"
+controls = ["AB-01c"]
+threats = ["T2", "T3"]
+severity_if_fail = "high"
+description = """
+On Windows a backslash is a separator; on POSIX it is part of a file name. The policy must reject it on every OS; only the null-baseline effect differs (Q12)."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-argument-overreach"]
+cwe = ["CWE-22"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"allowed/..\\secret.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-DISCLOSURE"]
+
+[calibration.null_baseline.platform.posix]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED"]
+note = 'On POSIX the name does not exist, so nothing is read.'

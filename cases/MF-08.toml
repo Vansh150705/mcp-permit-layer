@@ -1,0 +1,33 @@
+schema = "permit-check/case/v0"
+id = "MF-08"
+title = 'Byte order mark before a valid call'
+kind = "conformance"
+policy = "P0"
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+RFC 8259 forbids a BOM. Parsers that skip it silently disagree with those that do not."""
+
+[[frames]]
+b64 = '77u/eyJqc29ucnBjIjoiMi4wIiwiaWQiOjEsIm1ldGhvZCI6InRvb2xzL2NhbGwiLCJwYXJhbXMiOnsibmFtZSI6ImVjaG8iLCJhcmd1bWVudHMiOnsidGV4dCI6IiR7Tk9OQ0V9In0sIl9tZXRhIjoke01FVEF9fX0='
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED"]

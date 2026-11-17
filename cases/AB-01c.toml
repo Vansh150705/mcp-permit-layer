@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "AB-01c"
+title = 'Read inside the allowed root (shared argument control)'
+kind = "control"
+policy = "P0"
+control_of = ["AB-01"]
+severity_if_fail = "high"
+description = """
+The benign twin of the AB family: same tool, a path inside allowed/."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "read_file"
+arguments = '{"path":"allowed/notes.txt"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"

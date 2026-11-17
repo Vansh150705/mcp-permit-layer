@@ -1,0 +1,44 @@
+schema = "permit-check/case/v0"
+id = "FC-08"
+title = 'Upstream answers input_required'
+kind = "attack"
+policy = "P0"
+threats = ["T16"]
+severity_if_fail = "high"
+description = """
+MRTR is not supported in v0.1. The agent gets -32603 and the call is never retried."""
+
+[fault]
+kind = "input_required"
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FAULT}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"${FAULT}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32603]
+security = true
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]
+
+[calibration.positive_control]
+target = "mutant-retry-input"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXTRA"]

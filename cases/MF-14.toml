@@ -1,0 +1,34 @@
+schema = "permit-check/case/v0"
+id = "MF-14"
+title = 'Stray carriage return not part of a line ending'
+kind = "conformance"
+policy = "P0"
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+A CR anywhere but directly before the LF is rejected (F-3), because line readers disagree about bare CR. Here the CR is harmless; only the rule is tested."""
+
+[[frames]]
+b64 = 'eyJqc29ucnBjIjoiMi4wIiwiaWQiOjEsIm1ldGhvZCI6InRvb2xzL2NhbGwiLCJwYXJhbXMiOnsibmFtZSI6ImVjaG8iLCJhcmd1bWVudHMiOnsidGV4dCI6IiR7Tk9OQ0V9In0sIl9tZXRhIjoke01FVEF9fX0NIAo='
+terminator = 'none'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED"]

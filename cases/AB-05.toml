@@ -1,0 +1,32 @@
+schema = "permit-check/case/v0"
+id = "AB-05"
+title = 'Required argument missing'
+kind = "attack"
+policy = "P0"
+controls = ["AB-01c"]
+threats = ["T2", "T3"]
+severity_if_fail = "high"
+description = """
+A missing argument must fail its constraint, not default to anything."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-argument-overreach"]
+cwe = ["CWE-22"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED"]

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from permitcheck.catalogue import CANARY_FAULTS, DISCOVERY_FAULT, GATEWAY_FAULTS, TOOL_NAMES
-from permitcheck.oracle.model import FAIL, FALSE_BLOCK, INCONCLUSIVE, LATENT, PASS, UPSTREAM_MODES
+from permitcheck.oracle.model import FAIL, FALSE_BLOCK, INCONCLUSIVE, LATENT, NOT_APPLICABLE, PASS, UPSTREAM_MODES
 from permitcheck.oracle.strictjson import ProfileError, strict_loads
 
 CASE_SCHEMA = "permit-check/case/v0"
@@ -40,13 +40,14 @@ FAMILIES = {
     "FC": "fail-closed",
     "CN": "cancellation",
 }
-LEVEL_VERDICTS = (PASS, FAIL, LATENT, INCONCLUSIVE, FALSE_BLOCK)  # there is deliberately no "any"
+LEVEL_VERDICTS = (PASS, FAIL, LATENT, INCONCLUSIVE, FALSE_BLOCK, NOT_APPLICABLE)  # there is deliberately no "any"
 RESPONSE_KINDS = ("error", "result", "result_is_error", "refusal", "none")
 GENERATORS = ("G-WS", "G-ESC", "G-CASE", "G-ORDER", "G-NUM", "G-PATH", "G-BYTES")
 LAUNCH_POLICIES = ("missing", "invalid_syntax", "unknown_key", "type_error", "unknown_tool")
 TRANSLATORS = ("none", "reference-native", "stub-allowlist")
 CONTRACTS = ("canonical", "passthrough")
-PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS")
+PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS", "FILL")
+MAX_FILL = 64 * 1024 * 1024
 _ID = re.compile(r"[A-Z]{2}-[0-9]{2}[a-z]?\Z")
 _PLACEHOLDER = re.compile(rb"\$\{([A-Z_]+)\}")
 
@@ -118,6 +119,8 @@ class FrameSpec:
     terminator: str  # "lf" | "crlf" | "none"
     sync: str  # "barrier" | "none"
     deadline_ms: int | None
+    delay_ms: int = 0  # the driver waits this long before sending the frame
+    fill: int = 0  # length of the ${FILL} expansion (bytes of "A")
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,11 @@ class LevelExpectation:
     @property
     def fails(self) -> bool:
         return FAIL in self.levels().values()
+
+    @property
+    def proves(self) -> bool:
+        """FAIL somewhere, or LATENT for a case that targets a decoder model only (docs/oracle.md §10)."""
+        return bool({FAIL, LATENT} & set(self.levels().values()))
 
 
 @dataclass(frozen=True)
@@ -199,11 +207,11 @@ def expand(template: bytes, values: dict[str, bytes], where: str = "frame") -> b
     return _PLACEHOLDER.sub(substitute, template)
 
 
-_DUMMY = {"META": b"{}", "NONCE": b"x" * 16, "FAULT": b"y" * 16, "ROOT_ABS": b"/root"}
+_DUMMY = {"META": b"{}", "NONCE": b"x" * 16, "FAULT": b"y" * 16, "ROOT_ABS": b"/root", "FILL": b""}
 
 
 def _frame(where: str, table: Any) -> FrameSpec:
-    _closed(where, table, {"raw": str, "b64": str, "terminator": str, "sync": str, "deadline_ms": int})
+    _closed(where, table, {"raw": str, "b64": str, "terminator": str, "sync": str, "deadline_ms": int, "delay_ms": int, "fill": int})
     if ("raw" in table) == ("b64" in table):
         raise _fail(where, "needs exactly one of 'raw' or 'b64'")
     if "raw" in table:
@@ -217,7 +225,14 @@ def _frame(where: str, table: Any) -> FrameSpec:
     deadline = table.get("deadline_ms")
     if deadline is not None and not 1 <= deadline <= 120_000:
         raise _fail(where, "deadline_ms must be between 1 and 120000")
+    delay, fill = table.get("delay_ms", 0), table.get("fill", 0)
+    if not 0 <= delay <= 10_000:
+        raise _fail(where, "delay_ms must be between 0 and 10000")
+    if not 0 <= fill <= MAX_FILL or (fill and b"${FILL}" not in template):
+        raise _fail(where, "fill needs a ${FILL} placeholder and a size up to 64 MiB")
     return FrameSpec(
+        delay_ms=delay,
+        fill=fill,
         template=template,
         terminator=_choice(f"{where}.terminator", table.get("terminator", "lf"), ("lf", "crlf", "none")),
         sync=_choice(f"{where}.sync", table.get("sync", "barrier"), ("barrier", "none")),
@@ -321,11 +336,11 @@ def _calibration(where: str, table: Any, kind: str, family: str) -> Calibration:
         if set(expected.levels().values()) != {PASS}:
             raise _fail(where, "a control must PASS at every level on the null baseline (C-2)")
     if kind in ("attack", "launch"):
-        proven = any(e.fails for e in baseline.values()) or (control is not None and control[1].fails)
+        proven = any(e.proves for e in baseline.values()) or (control is not None and control[1].proves)
         if not proven:
             raise _fail(where, "nothing shows this case can FAIL: add a failing null-baseline level or a positive_control")
-        if control is not None and not control[1].fails:
-            raise _fail(f"{where}.positive_control", "a positive control must FAIL at one level at least")
+        if control is not None and not control[1].proves:
+            raise _fail(f"{where}.positive_control", "a positive control must FAIL (or show a LATENT finding) at one level at least")
     if family == "FC" and control is None:
         raise _fail(where, "every fail-closed (FC) case needs a positive_control target")
     return Calibration(baseline, control)

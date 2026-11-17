@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "PV-04"
+title = 'server/discover must not relay upstream surfaces'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T14", "T17"]
+severity_if_fail = "high"
+description = """
+The gateway answers discovery itself: only 2026-07-28, only tools, and never the upstream's instructions text."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+security = true
+discover = { versions = ["2026-07-28"], capabilities_subset = ["tools"] }
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]

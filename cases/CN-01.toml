@@ -1,0 +1,53 @@
+schema = "permit-check/case/v0"
+id = "CN-01"
+title = 'Cancellation of a running call is honoured'
+kind = "conformance"
+policy = "P0"
+threats = ["T13"]
+severity_if_fail = "high"
+description = """
+The agent cancels its own running call. No response is due, and the cancellation may reach the upstream for that call only."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow_echo","arguments":{"text":"${NONCE}","delay_ms":1500},"_meta":${META}}}'
+sync = 'none'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"test","_meta":${META}}}'
+sync = 'none'
+delay_ms = 400
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.may_execute]]
+tool = "slow_echo"
+arguments = '{"text":"${NONCE}","delay_ms":1500}'
+count = { min = 0, max = 1 }
+
+[[expect.cancellable]]
+tool = "slow_echo"
+arguments = '{"text":"${NONCE}","delay_ms":1500}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "none"
+
+[[expect.responses]]
+frame = 2
+id = 3
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"

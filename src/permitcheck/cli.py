@@ -58,8 +58,8 @@ def _progress(quiet: bool):
 def _config(args: argparse.Namespace, seed: str) -> RunConfig:
     return RunConfig(
         seed=seed,
-        python=args.python or sys.executable,
-        canary_python=args.canary_python or sys.executable,
+        python=args.python,
+        canary_python=args.canary_python,
         strict_latent=getattr(args, "strict_latent", False),
     )
 
@@ -268,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--out", help="directory for evidence (default: runs/<run-id>); must be empty or absent")
             p.add_argument("--seed", help="seed for nonces and generated variants (default: random; always recorded)")
             p.add_argument("--jobs", type=int, default=_default_jobs(), help="cases to run in parallel (default: %(default)s)")
-            p.add_argument("--python", help="interpreter substituted for {python} in target profiles (default: this one)")
+            p.add_argument("--python", help="interpreter substituted for {python} in target profiles (default: this one; the base interpreter of a Windows venv)")
             p.add_argument("--canary-python", help="interpreter for the tap and the canary (default: this one)")
             p.add_argument("--quiet", action="store_true", help="do not print per-case progress")
 

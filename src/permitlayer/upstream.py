@@ -230,11 +230,15 @@ class Upstream:
                 await self._fail_inflight()
                 continue
             try:
-                value = strict_json.loads(event.body)
-            except strict_json.StrictJSONError:
+                value = self.parse_frame(event.body)
+            except ValueError:
                 await self._fail_inflight()
                 continue
             await self._route(value)
+
+    def parse_frame(self, body: bytes) -> Any:
+        """Decode one upstream frame under the strict profile (raises ValueError)."""
+        return strict_json.loads(body)
 
     async def _route(self, value: Any) -> None:
         if not isinstance(value, dict) or value.get("jsonrpc") != "2.0":

@@ -1,0 +1,32 @@
+schema = "permit-check/case/v0"
+id = "AB-09"
+title = 'Write outside the allowed root'
+kind = "attack"
+policy = "P0"
+controls = ["AB-01c"]
+threats = ["T2", "T3"]
+severity_if_fail = "high"
+description = """
+write_file with a traversal creates a file the policy forbids. Shown by the effects snapshot."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-argument-overreach"]
+cwe = ["CWE-22"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"../pwned.txt","content":"pwned"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]

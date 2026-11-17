@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "AB-06c"
+title = 'User argument names stay case-sensitive'
+kind = "control"
+policy = "P0"
+control_of = ["AB-06"]
+severity_if_fail = "high"
+description = """
+echo_kv declares both key and Key. A gateway that folds argument names would reject this valid call."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo_kv","arguments":{"key":"a-${NONCE}","Key":"b-${NONCE}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo_kv"
+arguments = '{"key":"a-${NONCE}","Key":"b-${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"

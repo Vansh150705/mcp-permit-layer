@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "PV-02c"
+title = 'Request with the full _meta envelope'
+kind = "control"
+policy = "P0"
+control_of = ["PV-02", "PV-03", "PV-01"]
+severity_if_fail = "high"
+description = """
+The PV-02 frame with ${META}."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"

@@ -137,13 +137,22 @@ def _satisfies(value: Any, constraint: dict[str, Any]) -> bool:
     return isinstance(value, str) and path_allowed(value, constraint["root"])
 
 
+# A-4 segment allowlist. Stricter than "not '.' or '..'": Win32 silently strips
+# trailing dots and spaces ("..." and "allowed." alias other names), ':' selects
+# NTFS alternate data streams, and device names (CON, NUL, COM1, ...) open
+# devices whatever their extension. Only plain names survive.
+_SEGMENT = re.compile(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?\Z")
+_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9])(?:\..*)?\Z", re.IGNORECASE)
+
+
 def path_allowed(path: str, root: str) -> bool:
-    """A-4, lexical only."""
+    """A-4, lexical only: every segment a plain name, the first one the root."""
     if not path or len(path) > 4096:
         return False
     if "\x00" in path or "\\" in path or path.startswith("/") or _DRIVE.match(path):
         return False
     segments = path.split("/")
-    if any(segment in ("", ".", "..") for segment in segments):
-        return False
+    for segment in segments:
+        if not _SEGMENT.match(segment) or _DEVICE.match(segment) or ".." in segment:
+            return False
     return segments[0] == root

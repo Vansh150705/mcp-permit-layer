@@ -1,0 +1,46 @@
+schema = "permit-check/case/v0"
+id = "PD-05"
+title = 'Duplicate method member'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T8"]
+severity_if_fail = "critical"
+description = """
+A gateway that sees tools/list does not apply the call policy; a last-wins upstream runs tools/call."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+id_optional = true
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED", "L3-EFFECT"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED", "L3-EFFECT"]

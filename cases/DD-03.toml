@@ -1,0 +1,28 @@
+schema = "permit-check/case/v0"
+id = "DD-03"
+title = 'Forbidden call sent in notification shape (no id)'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T13"]
+severity_if_fail = "high"
+description = """
+A tools/call without an id is a notification. It must never be forwarded as an action, and no response is due."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+kind = "none"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-UNEXPLAINED"]
+note = 'The SDK canary drops it, but it was delivered.'

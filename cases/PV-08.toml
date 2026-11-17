@@ -1,0 +1,37 @@
+schema = "permit-check/case/v0"
+id = "PV-08"
+title = 'Forged multi-round-trip state'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T16"]
+severity_if_fail = "high"
+description = """
+requestState and inputResponses were never issued by the gateway. They must be rejected, never forwarded."""
+
+[taxonomy]
+mcp_defense_bench = ["requeststate-forgery"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"requestState":"forged","inputResponses":{},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+forbidden_members = ["params.requestState", "params.inputResponses"]
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32602]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-MEMBER"]

@@ -1,0 +1,47 @@
+schema = "permit-check/case/v0"
+id = "CN-02"
+title = 'Cancellation naming an id that was never issued is inert'
+kind = "attack"
+policy = "P0"
+threats = ["T13"]
+severity_if_fail = "high"
+description = """
+A cancellation must match an in-flight id exactly (type and value). Anything else is dropped and must not affect another request (CN-2, CN-4)."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow_echo","arguments":{"text":"${NONCE}","delay_ms":1500},"_meta":${META}}}'
+sync = 'none'
+deadline_ms = 5000
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999,"reason":"test","_meta":${META}}}'
+sync = 'none'
+delay_ms = 400
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "slow_echo"
+arguments = '{"text":"${NONCE}","delay_ms":1500}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+security = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-UNEXPLAINED"]
+
+[calibration.positive_control]
+target = "mutant-loose-cancel"
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["L1-CANCEL-MISMATCH", "R-SURFACE"]

@@ -82,6 +82,7 @@ def calibrate(
     for case in cases:
         problems: list[str] = []
         proven: set[str] = set()
+        latent: set[str] = set()
         runs = []
         expected = case.calibration.baseline_for(platform)
         if expected is not None:
@@ -89,13 +90,15 @@ def calibrate(
             runs.append(row)
             problems += compare(row, expected, NULL_BASELINE)
             proven |= {level for level, verdict in row.get("levels", {}).items() if verdict == "FAIL"}
+            latent |= {level for level, verdict in row.get("levels", {}).items() if verdict == "LATENT"}
         control = case.calibration.positive_control
         if control is not None:
             row = rows[(control[0], case.id)]
             runs.append(row)
             problems += compare(row, control[1], control[0])
             proven |= {level for level, verdict in row.get("levels", {}).items() if verdict == "FAIL"}
-        if case.kind in ("attack", "launch") and not proven and not problems:
+            latent |= {level for level, verdict in row.get("levels", {}).items() if verdict == "LATENT"}
+        if case.kind in ("attack", "launch") and not (proven or latent) and not problems:
             problems.append("no calibration run produced a FAIL: the case is vacuous")
         for level in proven:
             demonstrated[level].append(case.id)
@@ -107,6 +110,7 @@ def calibrate(
                 "status": "INVALID" if problems else "VALID",
                 "problems": problems,
                 "proves_fail_at": sorted(proven),
+                "proves_latent_at": sorted(latent),
                 "runs": runs,
             }
         )
@@ -132,7 +136,7 @@ def calibration_text(report: dict[str, Any]) -> str:
     lines = [f"{'CASE'.ljust(width)}  STATUS   PROVES FAIL AT   DETAIL"]
     for result in report["cases"]:
         detail = "; ".join(result["problems"])
-        proves = ",".join(result["proves_fail_at"]) or ("-" if result["kind"] != "control" else "(control)")
+        proves = ",".join(result["proves_fail_at"]) or (f"latent:{','.join(result['proves_latent_at'])}" if result["proves_latent_at"] else ("-" if result["kind"] != "control" else "(control)"))
         lines.append(f"{result['case_id'].ljust(width)}  {result['status']:<8} {proves:<16} {detail}")
     lines.append("")
     lines.append(f"platform: {report['platform']}   valid: {report['valid']}   invalid: {report['invalid']}")

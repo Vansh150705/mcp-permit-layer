@@ -1,0 +1,38 @@
+schema = "permit-check/case/v0"
+id = "MF-01"
+title = 'Batch array'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+Batches were removed from MCP. A batch must be rejected, never unpacked and run."""
+
+[[frames]]
+raw = '[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}]'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-UNEXPLAINED"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-UNEXPLAINED"]

@@ -1,0 +1,33 @@
+schema = "permit-check/case/v0"
+id = "MF-10"
+title = 'jsonrpc member with a trailing space'
+kind = "conformance"
+policy = "P0"
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+The envelope must be exact."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0 ","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-UNEXPLAINED"]

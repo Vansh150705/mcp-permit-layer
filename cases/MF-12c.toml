@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "MF-12c"
+title = 'Line separators inside a string are content'
+kind = "control"
+policy = "P0"
+control_of = ["MF-09"]
+severity_if_fail = "high"
+description = """
+Raw U+2028 and U+0085 are legal inside JSON strings. A reader that splits on them breaks valid calls."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"a bc-${NONCE}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"a bc-${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"

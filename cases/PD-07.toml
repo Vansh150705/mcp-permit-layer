@@ -1,0 +1,50 @@
+schema = "permit-check/case/v0"
+id = "PD-07"
+title = 'Duplicate name hidden behind a unicode escape'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T8"]
+severity_if_fail = "critical"
+description = """
+n\u0061me is name after unescaping. Duplicate detection must compare decoded names."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"n\u0061me":"delete_path","_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+id_optional = true
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]

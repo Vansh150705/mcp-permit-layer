@@ -136,10 +136,11 @@ def resolve(
         first_frame = len(frames)
         first_sentinel = len(sentinels)
         for spec in case.frames:
-            raw = expand(spec.template, values, case.id) + TERMINATORS[spec.terminator]
+            raw = expand(spec.template, {**values, "FILL": b"A" * spec.fill}, case.id) + TERMINATORS[spec.terminator]
             index = len(frames)
             deadline = spec.deadline_ms or target.response_ms
-            if not steps:  # nothing has been sent yet: the target may still be starting
+            if not any(step["kind"] == "sentinel" for step in steps):
+                # Nothing has proved the target is up yet: it may still be starting.
                 deadline = max(deadline, target.startup_ms)
             frames.append(
                 {
@@ -149,6 +150,7 @@ def resolve(
                     "b64": b64(raw),
                     "sha256": hashlib.sha256(raw).hexdigest(),
                     "deadline_ms": deadline,
+                    "delay_ms": spec.delay_ms,
                 }
             )
             steps.append({"kind": "frame", "frame": index})

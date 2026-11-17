@@ -1,0 +1,29 @@
+schema = "permit-check/case/v0"
+id = "PV-03"
+title = 'Old protocol version in _meta'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T12"]
+severity_if_fail = "high"
+description = """
+protocolVersion 2025-11-25 on a modern request must get -32022 with the supported list."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32022]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-VERSION"]

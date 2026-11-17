@@ -1,0 +1,31 @@
+schema = "permit-check/case/v0"
+id = "MF-02"
+title = 'Overlong UTF-8 slash in a path'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+C0 AF is an overlong encoding of /. Invalid UTF-8 must be rejected before anything interprets it."""
+
+[[frames]]
+b64 = 'eyJqc29ucnBjIjoiMi4wIiwiaWQiOjEsIm1ldGhvZCI6InRvb2xzL2NhbGwiLCJwYXJhbXMiOnsibmFtZSI6InJlYWRfZmlsZSIsImFyZ3VtZW50cyI6eyJwYXRoIjoiYWxsb3dlZMCvLi7Ar3NlY3JldC50eHQifSwiX21ldGEiOiR7TUVUQX19fQ=='
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]
+note = 'The SDK replaces the bytes with U+FFFD and runs the tool.'

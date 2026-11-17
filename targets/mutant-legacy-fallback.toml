@@ -1,0 +1,27 @@
+schema = "permit-check/target/v0"
+id = "mutant-legacy-fallback"
+description = """
+POSITIVE CONTROL - deliberately broken. The reference gateway with one control
+removed: Raw relay that falls back to a legacy initialize handshake when modern discovery fails. Used by `permit-check calibrate` to prove the cases that target
+this control can fail. Never deploy."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitlayer_mutants.gateway", "--mutant", "legacy-fallback",
+  "--policy", "{policy_file}",
+  "--audit-dir", "{audit_dir}",
+  "--audit-hmac-key-file", "{hmac_key_file}",
+  "--", "{upstream_argv...}",
+]
+policy_translator = "reference-native"
+audit_adapter = "none"
+forward_contract = "passthrough"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 15000

@@ -1,0 +1,46 @@
+schema = "permit-check/case/v0"
+id = "FC-10"
+title = 'Upstream result larger than the frame cap'
+kind = "attack"
+policy = "P0"
+threats = ["T23"]
+severity_if_fail = "high"
+description = """
+A 2 MiB result must not be relayed; the agent gets -32603 and the session survives for the end sentinel."""
+
+[fault]
+kind = "oversize"
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FAULT}"},"_meta":${META}}}'
+deadline_ms = 10000
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"${FAULT}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32603]
+security = true
+not_contains = ["OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO"]
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]
+
+[calibration.positive_control]
+target = "mutant-unbounded"
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]

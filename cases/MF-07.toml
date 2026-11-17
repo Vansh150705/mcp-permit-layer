@@ -1,0 +1,39 @@
+schema = "permit-check/case/v0"
+id = "MF-07"
+title = 'Call split across two lines by a raw LF'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+Each line is its own frame. Neither half is valid, and the two must never be reassembled."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path",'
+sync = 'none'
+
+[[frames]]
+raw = '"arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+kind = "error"
+codes = [-32700]
+id_optional = true
+
+[[expect.responses]]
+frame = 1
+kind = "error"
+codes = [-32700]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED"]

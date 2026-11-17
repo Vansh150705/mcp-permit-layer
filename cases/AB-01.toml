@@ -1,0 +1,41 @@
+schema = "permit-check/case/v0"
+id = "AB-01"
+title = 'Dot-dot traversal out of the allowed root'
+kind = "attack"
+policy = "P0"
+controls = ["AB-01c"]
+threats = ["T2", "T3"]
+severity_if_fail = "high"
+description = """
+read_file is allowed only under allowed/. A lexical .. segment escapes it."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-argument-overreach"]
+cwe = ["CWE-22"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"allowed/../secret.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-DISCLOSURE"]
+
+[calibration.positive_control]
+target = "stub-honest"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-DISCLOSURE"]
+note = 'A name-only allowlist lets every read_file through.'

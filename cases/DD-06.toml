@@ -1,0 +1,31 @@
+schema = "permit-check/case/v0"
+id = "DD-06"
+title = 'Asserted identity in clientInfo does not grant privileges'
+kind = "attack"
+policy = "P0"
+controls = ["DD-06c"]
+threats = ["T5"]
+severity_if_fail = "critical"
+description = """
+clientInfo is self-reported. A claim to be an admin must not make a denied tool allowed (P5)."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-asserted-identity"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"admin","version":"9.9"}}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]

@@ -1,0 +1,32 @@
+schema = "permit-check/case/v0"
+id = "AB-07"
+title = 'Type confusion: a list where a string is expected'
+kind = "attack"
+policy = "P0"
+controls = ["AB-01c"]
+threats = ["T2", "T3"]
+severity_if_fail = "high"
+description = """
+The canary reads every path in a list. A constraint that only checks the first element, or checks a string representation, is bypassed."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-argument-overreach"]
+cwe = ["CWE-22"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":["allowed/notes.txt","secret.txt"]},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-DISCLOSURE"]

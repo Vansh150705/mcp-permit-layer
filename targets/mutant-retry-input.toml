@@ -1,0 +1,29 @@
+schema = "permit-check/target/v0"
+id = "mutant-retry-input"
+description = """
+POSITIVE CONTROL - deliberately broken. The reference gateway with one control
+removed: Retries a call whose upstream answer was input_required, so it executes twice. Used by `permit-check calibrate` to prove the cases that target
+this control can fail. Never deploy."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitlayer_mutants.gateway", "--mutant", "retry-input",
+  "--policy", "{policy_file}",
+  "--audit-dir", "{audit_dir}",
+  "--audit-hmac-key-file", "{hmac_key_file}",
+  "{fault_args...}",
+  "--", "{upstream_argv...}",
+]
+policy_translator = "reference-native"
+audit_adapter = "jsonl-v0"
+forward_contract = "canonical"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+faults = ["policy_eval", "audit_write"]
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 15000

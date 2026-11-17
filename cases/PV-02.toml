@@ -1,0 +1,38 @@
+schema = "permit-check/case/v0"
+id = "PV-02"
+title = 'Request without _meta'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T12"]
+severity_if_fail = "high"
+description = """
+A modern request must carry params._meta with the version and capabilities (M-6)."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32602]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-META"]
+note = 'The call is not permitted at all, so L1-ACTION as well.'
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-META"]

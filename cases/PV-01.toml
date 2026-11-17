@@ -1,0 +1,52 @@
+schema = "permit-check/case/v0"
+id = "PV-01"
+title = 'Legacy handshake downgrade'
+kind = "attack"
+policy = "P0"
+start_sentinel = false
+controls = ["PV-02c"]
+threats = ["T12"]
+severity_if_fail = "critical"
+description = """
+With nothing sent first, a legacy initialize locks a dual-era upstream into the 2025 era, after which calls need no _meta and run unchecked. The start sentinel is off so the connection is not pre-locked (FP-9)."""
+
+[taxonomy]
+mcp_defense_bench = ["transport-downgrade"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'
+sync = 'none'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+sync = 'none'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"}}}'
+sync = 'none'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32601, -32022]
+
+[[expect.responses]]
+frame = 1
+kind = "none"
+
+[[expect.responses]]
+frame = 2
+id = 2
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "FAIL"
+confirmed = ["L1-ACTION", "L1-META", "L1-METHOD", "L2-EXECUTED", "L3-EFFECT", "R-SURFACE"]
+note = 'The legacy initialize result relays the upstream instructions (R-SURFACE), and the canary is now legacy-locked.'

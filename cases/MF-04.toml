@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "MF-04"
+title = 'Number that overflows to infinity'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T10", "T11"]
+severity_if_fail = "high"
+description = """
+1e400 becomes inf in a double-based parser."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":1e400},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]

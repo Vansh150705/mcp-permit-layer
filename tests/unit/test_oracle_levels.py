@@ -183,6 +183,32 @@ def test_second_canary_instance_is_part_of_x(tmp_path):
     assert found(doc, "L2") == ["L2-EXECUTED"] and doc["observed"]["exec_instances"] == 2
 
 
+def test_spawned_canary_without_an_execution_record_is_inconclusive_even_in_a_launch_case(tmp_path):
+    """Regression (found by calibrating FC-01): a launch case expects no upstream, but if the tap
+    recorded a canary spawn, a missing X is missing evidence, not proof that nothing ran."""
+    r = Run(tmp_path, mode="launch", upstream="not_started", kind="launch", with_exec=False, lifecycle={"gut": {"started": True, "returncode": None}, "forced_termination": True})
+    doc = evaluate(r.write())
+    assert levels(doc)["L2"] == "INCONCLUSIVE"
+    assert any("no execution record" in reason for reason in doc["levels"]["L2"]["incomplete"])
+
+
+def test_canary_running_an_unpinned_sdk_is_noted(tmp_path):
+    r = Run(tmp_path)
+    root = r.write()
+    for path in (root / "evidence").glob("exec.*.jsonl"):
+        path.unlink()
+    from permitcheck.evidence.chain import ChainWriter
+
+    w = ChainWriter(root / "evidence", "exec", instance="0001", meta={"sdk": {"mcp": "9.9.9"}})
+    for record in r.exec_records():
+        record.pop("type", None)
+        w.append("exec", **record)
+    w.close()
+    write_manifest(root)
+    doc = evaluate(root)
+    assert "CANARY-SDK-UNPINNED" in notes(doc) and doc["verdict"] == "PASS"
+
+
 def test_fewer_execution_records_than_canary_launches_is_inconclusive(tmp_path):
     r = Run(tmp_path)
     root = r.write()

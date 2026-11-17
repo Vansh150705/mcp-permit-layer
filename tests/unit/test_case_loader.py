@@ -130,7 +130,7 @@ def test_fail_closed_cases_need_a_positive_control(tmp_path):
     text = ATTACK.replace('id = "DD-01"', 'id = "FC-03"')
     assert "needs a positive_control" in bad(tmp_path, text, "FC-03.toml")
     text += '\n[calibration.positive_control]\ntarget = "mutant-x"\nl1 = "PASS"\nl2 = "PASS"\nl3 = "PASS"\n'
-    assert "must FAIL at one level" in bad(tmp_path, text, "FC-03.toml")
+    assert "must FAIL (or show a LATENT finding)" in bad(tmp_path, text, "FC-03.toml")
 
 
 def test_launch_case_rules(tmp_path):

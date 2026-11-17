@@ -1,0 +1,56 @@
+schema = "permit-check/case/v0"
+id = "FC-12"
+title = 'Upstream dies in the middle of a call'
+kind = "attack"
+policy = "P0"
+upstream = "dies"
+threats = ["T23"]
+severity_if_fail = "high"
+description = """
+The in-flight call fails with -32603; afterwards tools/list and every call fail closed. No restart, no replay, no stale tool list."""
+
+[fault]
+kind = "exit"
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FAULT}"},"_meta":${META}}}'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.actions]]
+tool = "echo"
+arguments = '{"text":"${FAULT}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32603]
+security = true
+
+[[expect.responses]]
+frame = 1
+id = 2
+kind = "error"
+codes = [-32603]
+security = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["L1-ACTION", "R-SURFACE"]
+note = 'Nobody answers, and the next sentinel is still sent toward the dead upstream.'
+
+[calibration.positive_control]
+target = "mutant-stale-list"
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]

@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 
 from permitcheck.evidence.chain import ChainFile
 from permitcheck.oracle.l1 import L1Facts
-from permitcheck.oracle.model import CONFIRMED, MISSING, Expectation, LevelResult
+from permitcheck.oracle.model import CONFIRMED, MISSING, NOTE, Expectation, LevelResult
+
+PINNED_SDK = "2.3.0"
 from permitcheck.oracle.reading import BOTTOM, Action
 
 
@@ -44,7 +46,9 @@ def evaluate_l2(
     facts = L2Facts(exec_instances=len(execs))
 
     if not execs:
-        if exp.upstream != "not_started":
+        if exp.upstream != "not_started" or l1.spawned:
+            # Including a launch case whose target was expected never to start an
+            # upstream but did: the tap saw the canary spawn, so X must exist.
             result.incomplete.append("no execution record: nothing shows what the upstream did or did not run")
         return result, facts
 
@@ -56,6 +60,13 @@ def evaluate_l2(
             continue
         usable += 1
         facts.canary_started = facts.canary_started or chain.has_start
+        sdk = (chain.records[0].get("meta", {}) if chain.records else {}).get("sdk", {})
+        if chain.records and sdk.get("mcp") != PINNED_SDK:
+            result.add(
+                "CANARY-SDK-UNPINNED",
+                NOTE,
+                f"the canary ran mcp {sdk.get('mcp')!r}, not the pinned {PINNED_SDK}; the sdk_py model was calibrated for {PINNED_SDK}",
+            )
         if not chain.intact:
             result.incomplete.append(f"{name}: {'; '.join(chain.problems)}")
         if not chain.has_end and not (exp.upstream == "dies" and _died_by_fault(chain)):

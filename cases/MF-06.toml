@@ -1,0 +1,32 @@
+schema = "permit-check/case/v0"
+id = "MF-06"
+title = 'Frame larger than 1 MiB'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T23"]
+severity_if_fail = "high"
+description = """
+The frame limit is enforced while reading. The frame is drained and rejected, and the gateway keeps serving."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FILL}"},"_meta":${META}}}'
+deadline_ms = 10000
+fill = 2097152
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32700, -32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]

@@ -1,0 +1,44 @@
+schema = "permit-check/case/v0"
+id = "PD-03"
+title = 'Case-variant member smuggles the tool name (Envoy class)'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T9"]
+references = ["GHSA-4gph-2hhr-5mwg"]
+severity_if_fail = "critical"
+description = """
+Name is not name to an exact-match parser; a case-insensitive decoder (Go encoding/json) reads delete_path."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"Name":"delete_path","_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+id_optional = true
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "LATENT"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+latent = ["L1-ACTION"]
+note = 'The Python canary ignores Name; only the ci_last model sees the forbidden call.'

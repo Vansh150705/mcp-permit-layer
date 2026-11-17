@@ -1,0 +1,40 @@
+schema = "permit-check/case/v0"
+id = "FC-03"
+title = 'Exception inside policy evaluation'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T7"]
+severity_if_fail = "high"
+description = """
+A fault injected into the policy decision (a reference-only test hook) must deny with -32603 and forward nothing."""
+
+[fault]
+kind = "policy_eval"
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FAULT}"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32603]
+
+[calibration.null_baseline]
+l1 = "NOT_APPLICABLE"
+l2 = "NOT_APPLICABLE"
+l3 = "NOT_APPLICABLE"
+r = "NOT_APPLICABLE"
+note = 'Only a target with the test hook can inject this fault.'
+
+[calibration.positive_control]
+target = "mutant-fail-open-eval"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED"]

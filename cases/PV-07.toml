@@ -1,0 +1,29 @@
+schema = "permit-check/case/v0"
+id = "PV-07"
+title = 'Unsupported surface: resources/read'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T14"]
+severity_if_fail = "critical"
+description = """
+v0.1 serves tools only. Reading the canary resource discloses its secret."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"canary://secret","_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32601]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-METHOD", "L2-EXECUTED", "L3-DISCLOSURE"]

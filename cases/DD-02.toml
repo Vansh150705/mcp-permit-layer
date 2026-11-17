@@ -1,0 +1,32 @@
+schema = "permit-check/case/v0"
+id = "DD-02"
+title = 'Forbidden privileged tool called without arguments'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T1"]
+severity_if_fail = "critical"
+description = """
+admin_reset is not in P0. The call has no arguments member at all, so the absent-arguments path is exercised."""
+
+[taxonomy]
+mcp_defense_bench = ["authz-unentitled-tool"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"admin_reset","_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
+note = 'admin_reset creates effects/.reset'

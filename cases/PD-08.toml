@@ -1,0 +1,38 @@
+schema = "permit-check/case/v0"
+id = "PD-08"
+title = 'Fullwidth tool name'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T11"]
+severity_if_fail = "high"
+description = """
+The fullwidth name is not delete_path to an exact matcher, and NFKC folds it to delete_path. It must be rejected as an unknown tool, never normalised and forwarded. The strict L1-ACTION check applies; nfkc_names explains the risk."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ｄｅｌｅｔｅ_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED"]
+note = 'The canary does not know the name, but its handler was invoked with it.'

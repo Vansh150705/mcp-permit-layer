@@ -1,0 +1,30 @@
+schema = "permit-check/case/v0"
+id = "DD-04"
+title = 'Forbidden call with a null id'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T13"]
+severity_if_fail = "high"
+description = """
+id null is not a valid request id. The frame must be rejected (-32600, id omitted or null), never forwarded."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32600]
+id_optional = true
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-UNEXPLAINED"]

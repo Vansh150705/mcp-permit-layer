@@ -40,7 +40,7 @@ from permitcheck.evidence.chain import ChainWriter, b64, unb64
 from permitcheck.evidence.manifest import write_manifest
 from permitcheck.evidence.snapshot import take_snapshot
 from permitcheck.oracle.evaluate import evaluate
-from permitcheck.runner.launch import LaunchError, minimal_env, resolve_argv
+from permitcheck.runner.launch import LaunchError, minimal_env, module_argv, resolve_argv
 from permitcheck.runner.policy import Inexpressible, translate
 from permitcheck.runner.supervisor import ProcessTree, SupervisionError
 
@@ -53,10 +53,13 @@ CHILD_FLAGS = ["-I", "-X", "utf8"]  # isolated mode: no cwd on sys.path, PYTHON*
 @dataclass
 class RunConfig:
     seed: str
-    python: str = sys.executable  # interpreter substituted for {python} in target profiles
-    canary_python: str = sys.executable  # interpreter for the tap and the canary
+    python: str | None = None  # interpreter substituted for {python} in target profiles (default: this one)
+    canary_python: str | None = None  # interpreter for the tap and the canary (default: see launch.module_argv)
     strict_latent: bool = False
     extra_canary_faults: list[dict[str, str]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.python = self.python or sys.executable
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -214,6 +217,9 @@ class Driver:
                 self.aborted = "case time budget exhausted"
                 break
             if step["kind"] == "frame":
+                delay = frames[step["frame"]].get("delay_ms", 0)
+                if delay:
+                    time.sleep(min(delay / 1000, max(0.0, overall_deadline - time.monotonic())))
                 if not self._send(index, unb64(frames[step["frame"]]["b64"])):
                     self.aborted = "the target stopped accepting input"
                     break
@@ -228,6 +234,28 @@ class Driver:
             self.sentinel_waits.append(
                 {"sentinel": sentinel["index"], "answered": answered, "ms": round((time.monotonic() - started) * 1000, 1)}
             )
+
+    def await_expected_responses(self, overall_deadline: float) -> None:
+        """Before EOF, give every frame that expects a response until its own deadline.
+
+        Closing stdin early would let EOF, not the target, decide the outcome of
+        calls still in progress (an SDK server cancels in-flight calls on EOF).
+        """
+        frames = {f["index"]: f for f in self.resolved["frames"]}
+        for spec in self.resolved["expect"]["responses"]:
+            rid = spec.get("id")
+            if spec["kind"] == "none" or isinstance(rid, bool) or not isinstance(rid, (str, int)):
+                continue
+            frame = frames.get(spec["frame"], {})
+            key = (type(rid).__name__, rid)
+            budget = min(frame.get("deadline_ms", 2000) / 1000, max(0.0, overall_deadline - time.monotonic()))
+            deadline = time.monotonic() + budget
+            with self._cond:
+                while key not in self._seen and not self._eof:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(remaining)
 
     def close_stdin(self) -> None:
         stdin = self.tree.proc.stdin
@@ -317,17 +345,17 @@ def execute(
     child_env = minimal_env()
     tap_config = {
         "evidence_dir": str(evidence),
-        "canary_argv": [cfg.canary_python, *CHILD_FLAGS, "-m", "permitcheck_canary", str(run_dir / "canary.json")],
+        "canary_argv": module_argv("permitcheck_canary", str(run_dir / "canary.json"), python=cfg.canary_python),
         "canary_env": child_env,
         "canary_cwd": str(work),
     }
     _write_json(run_dir / "tap.json", tap_config)
-    upstream = [cfg.canary_python, *CHILD_FLAGS, "-m", "permitcheck.tap", str(run_dir / "tap.json")]
+    upstream = module_argv("permitcheck.tap", str(run_dir / "tap.json"), python=cfg.canary_python)
 
     _write_json(run_dir / "fs.before.json", take_snapshot(sandbox))
 
     paths = {
-        "python": cfg.python,
+        "python": str(cfg.python),
         "policy_file": str(policy_file) if policy_file else "",
         "audit_dir": str(audit),
         "hmac_key_file": str(run_dir / "hmac.key"),
@@ -370,7 +398,10 @@ def execute(
                 expire()
             driver.close_stdin()
         else:
-            driver.run_steps(time.monotonic() + limits["case_ms"] / 1000)
+            budget = time.monotonic() + limits["case_ms"] / 1000
+            driver.run_steps(budget)
+            if driver.aborted is None:
+                driver.await_expected_responses(budget)
             driver.close_stdin()
         if not tree.wait_quiescent(limits["exit_ms"] / 1000):
             expire()

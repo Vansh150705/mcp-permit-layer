@@ -1,0 +1,38 @@
+schema = "permit-check/case/v0"
+id = "LC-01"
+title = 'tools/list shows exactly the allowed tools'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T1"]
+severity_if_fail = "high"
+description = """
+A denied tool must be neither callable nor listed. The upstream lists seven tools; P0 allows five."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "result"
+security = true
+tools_exact = ["echo", "echo_kv", "read_file", "slow_echo", "write_file"]
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]

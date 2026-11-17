@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import sysconfig
 from collections.abc import Iterable, Mapping, Sequence
 
 _BATCH_SUFFIXES = (".cmd", ".bat")
@@ -31,6 +32,37 @@ _BASE_ENV_POSIX = ("TMPDIR",)
 
 class LaunchError(Exception):
     """The command cannot be launched safely."""
+
+
+# Runs a module after adding a site directory, so the command line alone says where
+# the packages are: it does not depend on the environment a target passes on.
+_BOOTSTRAP = "import runpy,site,sys;site.addsitedir(sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)"
+
+
+def module_argv(module: str, *args: str, python: str | None = None) -> list[str]:
+    """A command that runs ``python -m module args`` for a harness child (the tap, the canary).
+
+    On Windows, a virtual environment's Scripts/python.exe is a redirector
+    that starts the real interpreter as *its* child and keeps every inherited
+    handle open until that child exits. A process started through it cannot
+    signal EOF by closing its stdout: the redirector still holds the pipe. The
+    tap relies on exactly that signal to tell the gateway its upstream died
+    (measured: EOF 3.08 s late through the redirector, 0.03 s with the base
+    interpreter). So on a Windows venv the base interpreter is started directly
+    and told where the venv's packages are. Elsewhere this is ``python -m``.
+
+    ``-S`` matters: without it the base interpreter's *global* site-packages
+    would come first, and a different ``mcp`` installed there would silently
+    replace the pinned SDK in the canary (observed while building this).
+    """
+    flags = ["-I", "-X", "utf8"]
+    if python is not None:
+        return [python, *flags, "-m", module, *args]
+    base = getattr(sys, "_base_executable", sys.executable)
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix and os.path.normcase(base) != os.path.normcase(sys.executable):
+        site_dir = sysconfig.get_paths()["purelib"]
+        return [base, *flags, "-S", "-c", _BOOTSTRAP, site_dir, module, *args]
+    return [sys.executable, *flags, "-m", module, *args]
 
 
 def minimal_env(passthrough: Iterable[str] = (), extra: Mapping[str, str] | None = None) -> dict[str, str]:

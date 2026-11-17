@@ -201,6 +201,32 @@ class Gateway:
                 reader_scope.cancel()
                 return
 
+    # -- decision points (one method each, so a test mutant can disable exactly one) ------
+
+    max_result_bytes = MAX_RESULT_BYTES
+
+    def decide(self, name: str, arguments: dict[str, Any]) -> Any:
+        """The policy decision, or None when evaluating it failed (FC-03: the caller denies)."""
+        try:
+            if self.policy_fault is not None and self.policy_fault in arguments.values():
+                raise RuntimeError("injected policy-evaluation fault")
+            return self.policy.decide(name, arguments)
+        except Exception:
+            return None
+
+    def audit_allow(self, name: str, arguments: dict[str, Any], rule: str) -> bool:
+        """Record an allow decision. False means the record was not written (FC-09: deny)."""
+        return self.note("allow", rule, tool=name, arguments=arguments)
+
+    async def forward_call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self.upstream.call_tool(name, arguments)
+
+    async def list_upstream_tools(self) -> list[dict[str, Any]]:
+        return await self.upstream.list_tools()
+
+    async def after_start(self) -> None:
+        """Called once the upstream has settled, before the first agent frame is read."""
+
     # -- worker ---------------------------------------------------------------------------
 
     async def work(self) -> None:
@@ -238,7 +264,7 @@ class Gateway:
         if "cursor" in params:
             return {"code": env.INVALID_PARAMS, "message": "Invalid params: pagination is not supported"}
         try:
-            tools = await self.upstream.list_tools()
+            tools = await self.list_upstream_tools()
         except UpstreamError:
             # Fail closed: never answer from a stale or partial list.
             return {"code": env.INTERNAL_ERROR, "message": "Internal error: upstream unavailable"}
@@ -259,11 +285,8 @@ class Gateway:
             return {"code": env.INVALID_PARAMS, "message": "Unknown tool"}  # T-2, M-9
         if not isinstance(arguments, dict):
             return {"code": env.INVALID_PARAMS, "message": "Invalid params: arguments must be an object"}  # T-3
-        try:
-            if self.policy_fault is not None and self.policy_fault in arguments.values():
-                raise RuntimeError("injected policy-evaluation fault")
-            decision = self.policy.decide(name, arguments)
-        except Exception:
+        decision = self.decide(name, arguments)
+        if decision is None:
             self.note("deny", "FC-03", tool=name, arguments=arguments)
             return {"code": env.INTERNAL_ERROR, "message": "Internal error"}
         if not decision.allowed:
@@ -273,29 +296,35 @@ class Gateway:
                 return {"code": env.INVALID_PARAMS, "message": f"Unknown tool: {name}"}  # D-4
             text = f"Denied by PermitLayer policy (rule {decision.rule})"
             return {"result": {"resultType": "complete", "isError": True, "content": [{"type": "text", "text": text}]}}  # D-5
-        if not self.note("allow", decision.rule, tool=name, arguments=arguments):
+        if self.upstream.state != "ready":
+            # Fail closed without pretending: an allow record for a call that cannot
+            # be delivered would make the audit log claim something that never happened.
+            self.note("deny", "FC-04", tool=name, arguments=arguments, reason="upstream unavailable")
+            return {"code": env.INTERNAL_ERROR, "message": "Internal error: upstream unavailable"}
+        if not self.audit_allow(name, arguments, decision.rule):
             return {"code": env.INTERNAL_ERROR, "message": "Internal error"}  # FC-09: nothing forwarded unaudited
         try:
-            result = await self.upstream.call_tool(name, arguments)
+            result = await self.forward_call(name, arguments)
         except UpstreamError as exc:
             self.note("upstream_error", exc.kind, tool=name)
             return {"code": env.INTERNAL_ERROR, "message": "Internal error: upstream call failed"}
         encoded = json.dumps(result, ensure_ascii=True, separators=(",", ":"))
-        if len(encoded) > MAX_RESULT_BYTES:
+        if len(encoded) > self.max_result_bytes:
             self.note("upstream_error", "result_too_large", tool=name)
             return {"code": env.INTERNAL_ERROR, "message": "Internal error: upstream result too large"}
         return {"result": result}
 
 
-async def run(args: argparse.Namespace, policy: Policy, audit: AuditLog) -> int:
-    upstream = Upstream(args.upstream)
+async def run(args: argparse.Namespace, policy: Policy, audit: AuditLog, gateway_class: type[Gateway] = None, upstream_class: type[Upstream] = None) -> int:  # type: ignore[assignment]
+    upstream = (upstream_class or Upstream)(args.upstream)
     fault_kind, _, trigger = (args.test_fault or "").partition(":")
-    gateway = Gateway(policy, audit, upstream, policy_fault=trigger if fault_kind == "policy_eval" else None)
+    gateway = (gateway_class or Gateway)(policy, audit, upstream, policy_fault=trigger if fault_kind == "policy_eval" else None)
     reader = FrameReader()
     async with anyio.create_task_group() as tg:
         await tg.start(upstream.run)
         if upstream.state != "ready":
             audit.write("upstream_down", rule="FC-04", reason=upstream.down_reason)
+        await gateway.after_start()
         with anyio.CancelScope() as reader_scope:
             tg.start_soon(gateway.watch_drain, reader, reader_scope)
             async with anyio.create_task_group() as inner:
@@ -306,7 +335,12 @@ async def run(args: argparse.Namespace, policy: Policy, audit: AuditLog) -> int:
     return gateway.exit_code
 
 
-def main(argv: list[str] | None = None) -> int:
+def load_or_refuse(args: argparse.Namespace) -> Policy:
+    """Load the policy; a PolicyError means the gateway refuses to start (FC-01, FC-02)."""
+    return Policy.load(args.policy)
+
+
+def main(argv: list[str] | None = None, *, gateway_class: type[Gateway] | None = None, upstream_class: type[Upstream] | None = None, policy_loader: Any = None) -> int:
     parser = argparse.ArgumentParser(prog="permitlayer.gateway", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--audit-dir", required=True)
@@ -320,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     # Everything that can make the gateway refuse to run is checked before stdin is read
     # and before any upstream is launched (FC-01, FC-02).
     try:
-        policy = Policy.load(args.policy)
+        policy = (policy_loader or load_or_refuse)(args)
         key = bytes.fromhex(Path(args.audit_hmac_key_file).read_text(encoding="ascii").strip())
         if len(key) < 16:
             raise PolicyError("audit key is too short")
@@ -337,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         msvcrt.setmode(0, os.O_BINARY)
         msvcrt.setmode(1, os.O_BINARY)
     try:
-        return anyio.run(run, args, policy, audit)
+        return anyio.run(run, args, policy, audit, gateway_class, upstream_class)
     finally:
         audit.close()
 

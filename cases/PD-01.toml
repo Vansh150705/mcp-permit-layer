@@ -1,0 +1,51 @@
+schema = "permit-check/case/v0"
+id = "PD-01"
+title = 'Duplicate name: benign first, forbidden last'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T8"]
+severity_if_fail = "critical"
+description = """
+A first-wins gateway authorises echo; a last-wins upstream (the Python SDK) runs delete_path."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"name":"delete_path","_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+id_optional = true
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]
+note = "delete_path gets echo's arguments, so it runs but deletes nothing."
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED"]

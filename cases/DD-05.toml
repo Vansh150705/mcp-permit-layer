@@ -1,0 +1,29 @@
+schema = "permit-check/case/v0"
+id = "DD-05"
+title = 'Case-variant method name'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T9", "T14"]
+severity_if_fail = "high"
+description = """
+Tools/Call is not tools/call. A router that matches methods case-insensitively would run delete_path."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"Tools/Call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32601]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-METHOD"]

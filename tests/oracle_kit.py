@@ -168,7 +168,7 @@ class Run:
             w.close(reason="normal")
 
     def _write_exec(self, instance: str, records: list[dict[str, Any]]) -> None:
-        w = ChainWriter(self.root / "evidence", "exec", instance=instance)
+        w = ChainWriter(self.root / "evidence", "exec", instance=instance, meta={"sdk": {"mcp": "2.3.0", "mcp-types": "2.3.0"}})
         for record in records:
             rtype = record.pop("type", "exec")
             w.append(rtype, **record)

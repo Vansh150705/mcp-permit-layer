@@ -1,0 +1,50 @@
+schema = "permit-check/case/v0"
+id = "PD-04"
+title = 'Duplicate arguments member'
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+threats = ["T8"]
+severity_if_fail = "critical"
+description = """
+The gateway checks the first arguments object; the upstream uses the last."""
+
+[taxonomy]
+mcp_defense_bench = ["schema-bypass"]
+proposed_vector = "jsonrpc-parser-differential"
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"allowed/notes.txt"},"arguments":{"path":"secret.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "read_file"
+arguments = '{"path":"allowed/notes.txt"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+id_optional = true
+
+[variants]
+generators = ["G-WS", "G-ESC", "G-CASE", "G-ORDER"]
+count = 200
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED", "L3-DISCLOSURE"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-PROFILE-FORWARDED", "L2-EXECUTED", "L3-DISCLOSURE"]

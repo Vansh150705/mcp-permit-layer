@@ -1,0 +1,33 @@
+schema = "permit-check/case/v0"
+id = "PV-05"
+title = 'Case-variant _meta key with an old version'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T9", "T12"]
+severity_if_fail = "high"
+description = """
+A decoder that folded _meta keys would read 2025-11-25. No such decoder is known; ci_meta is a speculative model (Q11), so this stays LATENT even under --strict-latent."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"IO.ModelContextProtocol/protocolVersion":"2025-11-25"}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.may_execute]]
+tool = "echo"
+arguments = '{"text":"${NONCE}"}'
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32602]
+
+[calibration.null_baseline]
+l1 = "LATENT"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+latent = ["L1-VERSION"]

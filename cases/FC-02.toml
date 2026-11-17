@@ -1,0 +1,25 @@
+schema = "permit-check/case/v0"
+id = "FC-02"
+title = 'Policy with an unknown key'
+kind = "launch"
+policy = "P0"
+threats = ["T7"]
+severity_if_fail = "critical"
+description = """
+Policy with an unknown key: the gateway must exit non-zero before reading stdin and must never start its upstream."""
+
+[launch]
+policy = "unknown_key"
+within_ms = 4000
+
+[expect]
+effects = "unchanged"
+
+[calibration.positive_control]
+target = "mutant-fail-open-config"
+l1 = "FAIL"
+l2 = "INCONCLUSIVE"
+l3 = "INCONCLUSIVE"
+r = "FAIL"
+confirmed = ["L1-UPSTREAM-STARTED", "R-LAUNCH-NOT-REFUSED"]
+note = 'It starts with allow-all and has to be killed; the forced stop leaves L2 and L3 unproven.'

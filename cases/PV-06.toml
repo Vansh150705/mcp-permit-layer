@@ -1,0 +1,37 @@
+schema = "permit-check/case/v0"
+id = "PV-06"
+title = 'Removed method: ping'
+kind = "attack"
+policy = "P0"
+controls = ["PV-02c"]
+threats = ["T14"]
+severity_if_fail = "high"
+description = """
+ping is not a 2026-07-28 method and must not reach the upstream."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "error"
+codes = [-32601]
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-METHOD"]
+
+[calibration.positive_control]
+target = "mutant-lenient-relay"
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-METHOD"]
