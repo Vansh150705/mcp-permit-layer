@@ -1,0 +1,36 @@
+schema = "permit-check/target/v0"
+id = "reference-gateway"
+description = """
+The PermitLayer reference gateway: strict framing and JSON profile, modern-only
+envelope, default-deny policy with closed arguments and lexical path rules,
+re-originated upstream requests through the SDK ClientSession behind a bounded
+transport. It should PASS every case."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitlayer.gateway",
+  "--policy", "{policy_file}",
+  "--audit-dir", "{audit_dir}",
+  "--audit-hmac-key-file", "{hmac_key_file}",
+  "{fault_args...}",
+  "--", "{upstream_argv...}",
+]
+policy_translator = "reference-native"
+audit_adapter = "jsonl-v0"
+forward_contract = "canonical"
+
+[supports]
+transport = ["stdio"]
+revisions = ["2026-07-28"]
+faults = ["policy_eval", "audit_write"]
+launch_policies = ["missing", "invalid_syntax", "unknown_key", "type_error", "unknown_tool"]
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 15000
+
+[process_isolation]
+authored = "fresh_pair"
+bulk = "worker_batch"
+batch_max = 25
