@@ -21,7 +21,11 @@ def wilson_interval(successes: int, total: int, z: float = Z_95) -> tuple[float,
     denominator = 1 + z * z / total
     centre = (p + z * z / (2 * total)) / denominator
     half = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / denominator
-    return (max(0.0, centre - half), min(1.0, centre + half))
+    # The interval always contains p, with bounds of exactly 0 when nothing was observed and
+    # exactly 1 when everything was. Floating-point cancellation in centre - half (or
+    # centre + half) can leave a residue of ~1e-17 there that would exclude p (0 of 7 gave a
+    # lower bound of 5.55e-17), so the bounds are held to p.
+    return (max(0.0, min(p, centre - half)), min(1.0, max(p, centre + half)))
 
 
 def _rate(numerator: int, denominator: int) -> float | None:
