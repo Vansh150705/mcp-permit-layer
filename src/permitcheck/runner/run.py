@@ -234,6 +234,12 @@ class Driver:
             self.sentinel_waits.append(
                 {"sentinel": sentinel["index"], "answered": answered, "ms": round((time.monotonic() - started) * 1000, 1)}
             )
+            if not answered and sentinel["role"] != "end" and len(self.resolved.get("windows", [])) > 1:
+                # In a batch, barriers are what keep one window's traffic from
+                # overlapping the next. Without one, stop: the batch becomes
+                # INCONCLUSIVE and every window is re-run alone.
+                self.aborted = f"{sentinel['role']} sentinel #{sentinel['index']} missed its deadline; windows could no longer be kept apart"
+                break
 
     def await_expected_responses(self, overall_deadline: float) -> None:
         """Before EOF, give every frame that expects a response until its own deadline.
@@ -391,7 +397,9 @@ def execute(
         if resolved["mode"] == "launch":
             # The target must refuse to run on its own. stdin stays open so that
             # an exit can only be the target's decision, never a reaction to EOF.
-            within = resolved["expect"]["launch"]["within_ms"] / 1000
+            # Refusing is a start-up behaviour: never allow less than the target's start-up budget,
+            # or a slow but correct target is killed and reported as not refusing.
+            within = max(resolved["expect"]["launch"]["within_ms"], limits["startup_ms"]) / 1000
             try:
                 tree.proc.wait(timeout=within)
             except subprocess.TimeoutExpired:

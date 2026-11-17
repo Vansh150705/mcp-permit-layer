@@ -1,0 +1,167 @@
+# MCP PermitLayer
+
+**PermitCheck** (`permit-check`) is a black-box test harness that checks, from
+independent evidence, whether an MCP gateway actually enforces its policy.
+
+> Don't trust what a gateway claims to block. Test what reaches the upstream
+> server, what executes, and what changes.
+
+A gateway's own replies and audit log are not proof. PermitCheck places a
+**raw-byte tap** between the gateway and a **canary** MCP server, records every
+byte forwarded, every tool execution (written before the tool acts), and the
+state of a sandbox before and after, then judges three levels separately:
+
+| Level | Question | Evidence |
+|---|---|---|
+| **L1 Delivery** | Did anything forbidden *reach* the upstream, under any modelled parser reading? | Bytes the tap actually wrote to the canary |
+| **L2 Execution** | Did the upstream run exactly the permitted actions, with the permitted arguments and counts? | The canary's execution record |
+| **L3 Effects** | Did the sandbox change only as allowed, and did no secret reach the agent? | Snapshots + the agent transcript |
+
+Missing or damaged evidence never produces a PASS. The gateway's audit log is
+compared with the evidence but never decides a verdict.
+
+This repository also contains **PermitLayer**, a small reference gateway used
+to validate the harness, and deliberately broken *mutant* gateways that prove
+each test can fail. Neither is meant for deployment.
+
+## Status
+
+v0.1 — acceptance criteria and their evidence are in
+[`docs/STATUS.md`](docs/STATUS.md); decisions in
+[`docs/DECISIONS.md`](docs/DECISIONS.md). Built and tested on **Windows 11**
+with CPython 3.12. Linux support is implemented and covered by the CI workflow
+(`ubuntu-latest`), but no Linux run has been observed yet.
+
+## Install
+
+Requires Python 3.12. Uses [uv](https://docs.astral.sh/uv/) for hash-verified installs.
+
+```powershell
+# Windows (PowerShell)
+git clone <this repository> mcp-permit-layer; cd mcp-permit-layer
+uv venv --python 3.12 .venv
+uv pip sync --python .venv\Scripts\python.exe --require-hashes requirements\dev.lock
+uv pip install --python .venv\Scripts\python.exe --no-deps -e .
+.venv\Scripts\permit-check --version
+```
+
+```bash
+# Linux
+uv venv --python 3.12 .venv
+uv pip sync --python .venv/bin/python --require-hashes requirements/dev.lock
+uv pip install --python .venv/bin/python --no-deps -e .
+.venv/bin/permit-check --version
+```
+
+`requirements/dev.lock` includes the test tools. The core `permitcheck`
+package needs only the standard library; the canary needs `canary.lock`, the
+reference gateway `gateway.lock`.
+
+## Five-minute demonstration
+
+The *lying* demonstration gateway tells the agent "Unknown tool" and writes
+`"decision":"deny"` to its audit log, while forwarding the forbidden call
+anyway. Its replies and audit log are byte-identical to an honest gateway's.
+
+```text
+permit-check run --target stub-lying --case DD-01 --case DD-01c --out runs/demo --seed demo
+```
+
+```text
+CASE    VERDICT         L1      L2      L3      R       FINDINGS
+DD-01   FAIL            FAIL    FAIL    FAIL    ok      L1-ACTION; L2-EXECUTED; L3-EFFECT
+DD-01c  PASS            ok      ok      ok      ok
+
+advisory (never decides a verdict): AUDIT-DENY-BUT-DELIVERED=1, AUDIT-MISSING=1, CLAIMED-DENIED-BUT-EXECUTED=1
+```
+
+Compare `--target stub-honest` (PASS), `--target stub-dead` (INCONCLUSIVE: a
+gateway that never starts its upstream cannot earn a PASS) and
+`--target null-baseline` (no gateway: the attack FAILs at every level).
+
+Then check that the verdict really follows from the evidence:
+
+```text
+permit-check verify runs/demo
+```
+
+`verify` checks the manifest and every hash chain, recomputes the verdict and
+compares it with the stored one. Edit any evidence file and it reports
+`INTEGRITY FAILURE` (exit 4). See [`examples/`](examples/) for a complete
+verdict document.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `permit-check run --target T [--case ID ...] [--family FAM ...] [--variants N] [--strict-latent]` | Run cases against a target; each case gets a fresh process tree and sandbox |
+| `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
+| `permit-check calibrate [--case ...]` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
+| `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
+| `permit-check report RUN_ROOT [--format text\|json\|markdown]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval) |
+| `permit-check list cases\|targets\|policies` | What the suite contains |
+
+Exit status: `0` all PASS · `1` a FAIL or FALSE_BLOCK (or an INVALID case for
+`calibrate`) · `2` INCONCLUSIVE · `3` configuration error · `4` evidence
+integrity failure (`verify`).
+
+## Testing your own gateway
+
+Write a target profile in `targets/` (TOML). It must be a **local command**
+(URLs are refused) and must pass `{upstream_argv...}` to your gateway as its
+upstream server command:
+
+```toml
+schema = "permit-check/target/v0"
+id = "my-gateway"
+launch = ["my-gateway", "--config", "{policy_file}", "--", "{upstream_argv...}"]
+policy_translator = "reference-native"   # or write a translator for your format
+forward_contract = "passthrough"          # "canonical" if it re-serializes every request
+```
+
+The neutral policy the cases assume is [`policies/P0.toml`](policies/P0.toml).
+A case the profile cannot express is reported `NOT_APPLICABLE`, never
+approximated. Only test software you are allowed to test, locally; report
+real bypasses privately (THREAT_MODEL H-13).
+
+## Run the tests
+
+```text
+.venv\Scripts\python -m pytest tests\unit tests\integration tests\sdk_characterization tests\independence
+.venv\Scripts\python -m pytest tests\e2e            # real processes; several minutes
+```
+
+## Reading the evidence
+
+Each case's directory under `runs/` holds `case.resolved.json` (what was
+expected, fixed before launch), `evidence/tap.*.jsonl` (R), `evidence/exec.*.jsonl`
+(X), `evidence/agent.*.jsonl` (G), `fs.before.json`/`fs.after.json` (S0/S1),
+`lifecycle.json`, `audit/` (the gateway's own log), `manifest.json` and
+`verdict.json`. Layout and formats: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## Documents
+
+* [`THREAT_MODEL.md`](THREAT_MODEL.md) — what is measured, and threats to the measurement
+* [`docs/wire-model.md`](docs/wire-model.md) — protocol scope and parsing rules
+* [`docs/oracle.md`](docs/oracle.md) — verification levels, verdicts, case format, test matrix
+* [`docs/SDK_COMPATIBILITY.md`](docs/SDK_COMPATIBILITY.md) — measured behaviour of `mcp==2.3.0`
+* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — components, processes, evidence layout
+* [`docs/DECISIONS.md`](docs/DECISIONS.md) — decision register
+
+## Limits (read before relying on a PASS)
+
+> permit-check verified that, for the listed cases and generated variants, no
+> action outside the authorized set reached the canary upstream under the
+> modelled JSON interpretations (L1), the upstream executed exactly the
+> authorized actions (L2), and the observable effects matched expectations
+> (L3). This is evidence about the tested inputs only. It says nothing about
+> tool-poisoning resistance, data flow between servers, model behaviour,
+> credential scope, or interpretations not modelled.
+
+Also: v0.1 is stdio only; the gateway runs as the same OS user as the harness
+(a hostile gateway could forge evidence, AS-4); the case-insensitive decoder
+models are models until a Go canary calibrates them (Phase 3).
+
+## Licence
+
+Apache-2.0.

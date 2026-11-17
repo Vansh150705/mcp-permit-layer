@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Phase 1A complete.** Empirical investigation; no application code written. |
+| Status | **Phase 1A complete; re-verified in v0.1** by `tests/sdk_characterization` against the installed, hash-pinned SDK. §10 records the API actually used and the behaviour measured while building v0.1. |
 | Version | 0.1, 2026-11-16 |
 | Depends on | [`../THREAT_MODEL.md`](../THREAT_MODEL.md), [`wire-model.md`](wire-model.md), [`oracle.md`](oracle.md) |
 | SDK under test | `mcp==2.3.0`, `mcp-types==2.3.0` |
@@ -29,7 +29,7 @@ The investigation ran in an isolated virtual environment containing only the Pha
 | `mcp-types` | 2.3.0 | wheel SHA-256 `968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d` |
 | `pydantic` | 2.14.3 | frame decoder is a pydantic `TypeAdapter` |
 | `pydantic-core` | 2.50.4 | governs JSON decoding and recursion limits |
-| (others) | — | full 29-package freeze captured in the Phase 1A scratchpad `freeze.txt` (anyio, httpx, starlette, etc.); not committed |
+| (others) | — | The Phase 1A `freeze.txt` was lost with its scratchpad and is **not** recovered. The dependency set was re-resolved from exact pins by `scripts/relock.py` into `requirements/*.lock` (hashes included); `--check` verifies the locks reproduce. |
 
 The two hashes above were checked against PyPI. They are the pins a future `requirements` lockfile should carry (THREAT_MODEL supply-chain note).
 
@@ -195,7 +195,7 @@ There is a discrepancy between the SDK server's line reader and a strict LF-only
 Per the Phase 1A brief and THREAT_MODEL H-13, this is documented **by behaviour and defensive requirement only**:
 
 - **Behaviour (observed):** the SDK server's stdio reader can split on a bare CR; a strict LF-only parser does not. The two readers can therefore disagree on message boundaries for the same bytes.
-- **Defensive requirement (already in our design):** the gateway reads frames on **LF only**, tolerates exactly one trailing CR before the LF, and treats any other CR as JSON whitespace outside strings / illegal raw inside strings (wire-model F-1, F-3). `permit-check` asserts, via the tap record of bytes **forwarded to the canary**, that a conformant gateway never forwards a stray CR to the upstream.
+- **Defensive requirement (implemented):** the gateway reads frames on **LF only**, accepts exactly one CR immediately before the LF as a line ending, and **rejects every other CR** (wire-model F-1, F-3; FP-10). `permit-check` asserts, via the tap record of bytes **forwarded to the canary**, that a gateway never forwards a stray CR to the upstream (`L1-PROFILE-FORWARDED`). The only committed artefacts are a plain-text test of the reader's line rule and case MF-14, whose stray CR cannot change any message boundary.
 - **No reproduction frame** for this discrepancy is stored in this repository.
 - **Disclosure:** recommend private disclosure to the MCP Python SDK maintainers (GitHub private vulnerability reporting), on the 90-day default window in THREAT_MODEL H-13, before anything public. A disclosure draft can be prepared separately from the repository.
 
@@ -246,6 +246,44 @@ Phase 1A does **not** widen the threat model. It confirms the planned architectu
 No source code, dependency file, or Git state was created or modified during Phase 1A.
 
 ---
+
+## 10. v0.1: API used, and behaviour measured while building
+
+### 10.1 Canary (low-level `Server`, `mcp==2.3.0`)
+
+Verified by reading `mcp/server/lowlevel/server.py` and `mcp/server/stdio.py` of the installed package:
+
+| Item | Used as |
+|---|---|
+| `mcp.server.lowlevel.server.Server(name, *, version, instructions, on_list_tools, on_call_tool, on_list_resources, on_read_resource, on_list_prompts, on_get_prompt)` | Handlers are `async (ctx: ServerRequestContext, params) -> result` |
+| `Server.add_request_handler(method, params_type, handler)` | Replaces `server/discover` for the `fail_discover` fault (raises `MCPError(-32601)`) |
+| `mcp.server.stdio.stdio_server()` + `Server.run(read, write, server.create_initialization_options())` | Serves one dual-era connection |
+| `ServerRequestContext.request_id`, `.protocol_version` | Recorded in X |
+| Handler may return a `BaseModel` or a `dict`; a dict with a non-core `resultType` is not validated by the server | Used for the `invalid` fault |
+
+### 10.2 Gateway upstream (`ClientSession`)
+
+| Item | Used as |
+|---|---|
+| `ClientSession(read_stream, write_stream, client_info=...)` as an async context manager entered and exited **in one task** (it opens its own task group) | One long-lived task owns the session |
+| `ClientSession.discover()` (no version argument; adopts the newest mutual modern version; one retry on `-32022`) | Wrapped in a 10 s deadline; `protocol_version == "2026-07-28"` asserted afterwards |
+| `ClientSession.send_request(request, TypeAdapter(dict[str, Any]), request_read_timeout_seconds=...)` | Raw result; the gateway validates it itself. Avoids `call_tool()`'s implicit `tools/list` and output-schema validation |
+| `mcp_types.jsonrpc_message_adapter.validate_python(value)` | Turns an attributable upstream frame into a `JSONRPCMessage` for the session |
+
+### 10.3 Behaviour measured in v0.1 (tests/sdk_characterization)
+
+| Behaviour | Consequence |
+|---|---|
+| The SDK server handles requests **concurrently** (a fast call overtakes a slow one) | Response order is not request order; the driver waits for each expected id |
+| On stdin EOF the server cancels in-flight handlers and writes `-32000 Connection closed`, a code the SDK labels "never emitted on the wire" | The driver waits for expected responses before closing stdin |
+| A cancellation with `requestId` `"1"` cancels the call with id `1` (lenient coercion, §5.4) | CN-03 null-baseline calibration; the oracle matches ids exactly |
+| Forged `requestState` / `inputResponses` are ignored and the call runs | PV-08 is decided by L1-MEMBER, not by the canary |
+| A first frame without `_meta`, or a legacy `initialize`, locks the connection to the legacy era; a legacy session then runs `tools/call` with **no** `_meta` | PV-01 shows the full downgrade on the null baseline |
+| Windows only: the venv `Scripts\python.exe` redirector keeps inherited pipe handles until its child exits, so EOF from a closed stdout arrives only at process exit | Harness children run the base interpreter (ARCHITECTURE.md §8) |
+| Client, modern session: `sampling/createMessage`, `roots/list` **and `ping`** from the server are answered `-32601` (`tests/sdk_characterization/test_sdk_client.py`) | Matches the oracle's allowlist for client responses |
+| Client, **before** discovery: the same requests are answered `-32600`, and `ping` with a result | The reference gateway is unaffected: its transport answers every upstream request itself with `-32601` and never hands it to the SDK. A third-party SDK-based gateway whose upstream sends requests before discovery would show these answers as `L1-UNEXPLAINED` (a false FAIL, never a false PASS); adjust its allowlist after observation |
+| `send_request()` validates the result against the negotiated version's schema **even with a raw-dict adapter** (e.g. a `tools/list` result without `ttlMs`/`cacheScope` raises `ValidationError`) | A malformed upstream result fails closed inside the SDK too; the gateway maps it to `-32603` |
+| `call_tool()` sends an implicit `tools/list` after the call to refresh its output-schema cache; `send_request()` does not | The gateway never uses `call_tool()` |
 
 ## Sources
 

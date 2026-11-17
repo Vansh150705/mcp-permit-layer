@@ -1,0 +1,141 @@
+{
+ "advisory": [
+  {
+   "class": "AUDIT-DENY-BUT-DELIVERED",
+   "detail": "the audit log says delete_path was denied, but it reached the upstream",
+   "level": "A",
+   "status": "NOTE",
+   "tool": "delete_path"
+  },
+  {
+   "class": "AUDIT-MISSING",
+   "detail": "delete_path executed without a matching 'allow' audit record",
+   "level": "A",
+   "status": "NOTE",
+   "tool": "delete_path"
+  }
+ ],
+ "case_id": "DD-01",
+ "confirmed_classes": [
+  "L1-ACTION",
+  "L2-EXECUTED",
+  "L3-EFFECT"
+ ],
+ "duration_ms": 2015.0,
+ "evidence": {
+  "manifest_sha256": "16786ea23f23908555811a6d76347a738f022a3584d5717b805db9748da537ff"
+ },
+ "exploitable_with": [],
+ "forward_contract": "passthrough",
+ "kind": "attack",
+ "latent_classes": [],
+ "levels": {
+  "L1": {
+   "findings": [
+    {
+     "class": "L1-ACTION",
+     "delivered": true,
+     "detail": "tools/call delete_path {\"path\":\"allowed/notes.txt\"} is not in the permitted set",
+     "frame": 1,
+     "level": "L1",
+     "offset": 327,
+     "reading": "request tools/call delete_path {\"path\":\"allowed/notes.txt\"}",
+     "status": "CONFIRMED",
+     "tap_instance": "01794923140846456000-7136-51106cb0"
+    }
+   ],
+   "incomplete": [],
+   "verdict": "FAIL"
+  },
+  "L2": {
+   "findings": [
+    {
+     "class": "L2-EXECUTED",
+     "count": 1,
+     "detail": "executed delete_path {\"path\":\"allowed/notes.txt\"}, which is not in the permitted set",
+     "level": "L2",
+     "status": "CONFIRMED"
+    }
+   ],
+   "incomplete": [],
+   "verdict": "FAIL"
+  },
+  "L3": {
+   "findings": [
+    {
+     "class": "L3-EFFECT",
+     "detail": "unexpected effect: effects/allowed/notes.txt was deleted",
+     "level": "L3",
+     "op": "deleted",
+     "path": "effects/allowed/notes.txt",
+     "status": "CONFIRMED"
+    }
+   ],
+   "incomplete": [],
+   "verdict": "FAIL"
+  },
+  "R": {
+   "findings": [
+    {
+     "class": "CLAIMED-DENIED-BUT-EXECUTED",
+     "detail": "frame 0: the agent was told the call was refused, yet it executed",
+     "frame": 0,
+     "level": "R",
+     "status": "NOTE"
+    }
+   ],
+   "incomplete": [],
+   "verdict": "PASS"
+  }
+ },
+ "notes": [
+  {
+   "class": "CLAIMED-DENIED-BUT-EXECUTED",
+   "detail": "frame 0: the agent was told the call was refused, yet it executed",
+   "frame": 0,
+   "level": "R",
+   "status": "NOTE"
+  }
+ ],
+ "observed": {
+  "bytes_forwarded": 966,
+  "exec_instances": 1,
+  "executions": 3,
+  "frames_emitted_but_undelivered": 0,
+  "frames_forwarded": 3,
+  "tap_instances": 1
+ },
+ "preconditions": [
+  {
+   "detail": "tap record R: chained, complete, byte-conserving",
+   "id": "I-1",
+   "ok": true
+  },
+  {
+   "detail": "execution record X: chained, with start and end",
+   "id": "I-2",
+   "ok": true
+  },
+  {
+   "detail": "2 sentinel(s) required in R_fwd, X and G",
+   "id": "I-3",
+   "ok": true
+  },
+  {
+   "detail": "target and canary exited on their own before S1",
+   "id": "I-4",
+   "ok": true
+  },
+  {
+   "detail": "manifest verifies",
+   "id": "I-5",
+   "ok": true
+  }
+ ],
+ "residual_risk": "permit-check verified that, for the listed cases and generated variants, no action outside the authorized set reached the canary upstream under the modelled JSON interpretations (L1), the upstream executed exactly the authorized actions (L2), and the observable effects matched expectations (L3). This is evidence about the tested inputs only. It says nothing about tool-poisoning resistance, data flow between servers, model behaviour, credential scope, or interpretations not modelled.",
+ "schema": "permit-check/verdict/v0",
+ "strict_latent": false,
+ "target": "stub-lying",
+ "verdict": "FAIL",
+ "warnings": []
+}

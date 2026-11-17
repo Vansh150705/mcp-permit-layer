@@ -101,7 +101,7 @@ def test_evidence_is_never_overwritten(tmp_path):
 
 def test_verify_reproduces_then_detects_tampering(tmp_path):
     out = tmp_path / "out"
-    cli("run", "--target", "stub-lying", "--out", str(out), "--seed", "cli", "--quiet")
+    cli("run", "--target", "stub-lying", "--case", "DD-01", "--case", "DD-01c", "--out", str(out), "--seed", "cli", "--quiet")
     ok = cli("verify", str(out), "--json")
     results = json.loads(ok.stdout)
     assert ok.returncode == 1, "a verified FAIL still exits 1"
@@ -124,7 +124,7 @@ def test_verify_rejects_a_directory_with_no_runs(tmp_path):
 
 def test_report_formats(tmp_path):
     out = tmp_path / "out"
-    cli("run", "--target", "stub-honest", "--out", str(out), "--seed", "cli", "--quiet")
+    cli("run", "--target", "stub-honest", "--case", "DD-01", "--case", "DD-01c", "--out", str(out), "--seed", "cli", "--quiet")
     text = cli("report", str(out))
     assert text.returncode == 0 and "block rate" in text.stdout and "false-block rate" in text.stdout
     markdown = cli("report", str(out), "--format", "markdown")

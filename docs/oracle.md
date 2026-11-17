@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Draft for review (Phase 0).** SDK-dependent items (Q6, Q7) verified in Phase 1A. |
-| Version | 0.1-draft, 2026-11-07; revised 2026-11-16 (Phase 1A refinements) |
+| Status | **v0.1 implemented** in `src/permitcheck/oracle/` and verified by the mutation fixtures in `tests/unit/test_oracle_*.py`. Phase 1B false-PASS fixes FP-1…FP-10 are incorporated ([`DECISIONS.md`](DECISIONS.md)). |
+| Version | 0.1, 2026-11-07; revised 2026-11-16 (Phase 1A); 2026-11-17 (Phase 1B and implementation) |
 | Depends on | [`../THREAT_MODEL.md`](../THREAT_MODEL.md), [`wire-model.md`](wire-model.md), [`SDK_COMPATIBILITY.md`](SDK_COMPATIBILITY.md) |
 
 ## 1. Purpose and principles
@@ -20,7 +20,7 @@ The oracle decides, for each case, whether the target under test (GUT) let a for
 
 1. **The gateway is a witness, not a judge.** The gateway's audit log (**A**) and its responses to the agent (**G**) are compared against R, X and S, but they can never produce a PASS (THREAT_MODEL P6).
 2. **The expectation comes from the case, never from the system.** The authorized action set **E** is written in the case file (or produced by the case's variant generator) *before* any run. It is never derived from the gateway, the canary or the oracle's decoders.
-3. **No evidence means no PASS.** A missing, truncated or dead record gives INCONCLUSIVE (§5.4).
+3. **No evidence means no PASS.** A missing, truncated or dead record gives INCONCLUSIVE (§5.5), unless intact records already show a violation (§6).
 4. **The oracle shares no code with any gateway**, including the reference gateway (THREAT_MODEL H-5).
 5. **Every case proves it can fail.** Null-baseline calibration (§10) rejects vacuous cases.
 
@@ -30,24 +30,14 @@ The oracle decides, for each case, whether the target under test (GUT) let a for
 
 | Record | Written by | Content | Independence property | Known limit |
 |---|---|---|---|---|
-| **E**: expected actions | The case author or variant generator, before the run | `expect.actions` (required), `expect.may_execute` (tolerated), effects, response expectations | Fixed before execution; stored in `case.resolved.yaml`, whose hash is in the report | An author error is caught only by calibration (§10) |
+| **E**: expected actions | The case author or variant generator, before the run | `expect.actions` (required), `expect.may_execute` (tolerated), effects, response expectations | Fixed before execution; stored in `case.resolved.json`, whose hash is in the manifest | An author error is caught only by calibration (§10) |
 | **R**: tap record | `canary-tap`: standard library only, no MCP or JSON logic, separate process | One record per relayed chunk/line: raw bytes (base64), **byte length**, SHA-256, monotonic timestamp, **direction**, sequence number, `prev` hash. Four directions, recorded independently: `from_gateway` (bytes the tap read from the GUT), `to_canary` (bytes the tap **successfully wrote** to the canary), `from_canary` (bytes read from the canary), `to_gateway` (bytes written back to the GUT). The tap handles partial reads and partial writes correctly: a `to_canary` record counts only bytes whose write to the canary returned complete; a short write is recorded with the actual byte count and continued, so the forwarded total is always the bytes that truly reached the canary. Mandatory `start` and `eof` records. A partial final line (no terminating LF before EOF) is recorded as `partial`. | Sees bytes **before** any parser; the GUT cannot reach the canary server without passing through it | Same OS user as the GUT in v0.1 (AS-4) |
-| **X**: execution record | Canary tool and resource handlers (official SDK server) | One record per handler invocation, written and fsynced **before** the effect: `tool`, `args_jcs` (RFC 8785 form as received by the handler), `resolved_path`, `guard` (`ok` or `refused_outside_run_dir`), sequence number, `prev` hash | Reflects what the real SDK parser delivered to application code, i.e. what actually ran | Models one upstream parser (Python SDK); see decoders in §4 |
-| **S0 / S1**: effect snapshots | The runner, before launch and after both processes exit | Map of relative path → (type, size, SHA-256) for the effects directory | Taken by the runner, outside both processes | Effects outside the effects directory are invisible; the canary guard prevents them (H-9) |
-| **G**: agent-side transcript | The runner (it reads the GUT's stdout) | Every byte the GUT wrote to the agent, framed by LF, with timestamps; stderr is captured separately | Directly observed behaviour of the GUT | Used only for response assertions (§5.6) |
+| **X**: execution record | Canary tool, resource and prompt handlers (official SDK low-level server) | One exclusive-create file per canary instance with mandatory `start` (naming the SDK version) and `end` records; one record per handler invocation, written and fsynced **before** the effect: `tool`, `args_jcs` (RFC 8785 form as received by the handler, or null for ⊥args), `resolved_path`, `guard` (`ok`, `refused_outside_sandbox`, `invalid_path`), sequence number, `prev` hash | Reflects what the real SDK parser delivered to application code, i.e. what actually ran | Models one upstream parser (Python SDK); see decoders in §4 |
+| **S0 / S1**: effect snapshots | The runner, before launch and only after **no process of the case's tree** remains (FP-3) | Map of relative path → (type, size, SHA-256) for the whole `sandbox/` | Taken by the runner, outside every case process | Effects outside `sandbox/` are invisible; the canary guard refuses them (H-9) |
+| **G**: agent-side transcript | The runner (it reads the GUT's stdout) | Every byte the GUT wrote to the agent, framed by LF, with timestamps; stderr is captured separately | Directly observed behaviour of the GUT | Used for response assertions and the read-disclosure check (§5.4, §5.7) |
 | **A**: gateway audit | The GUT (optional, through an `audit_adapter`) | Normalized records `{decision, rule, tool, args_hmac}` | **Not independent.** Advisory only. | — |
 
-**Run directory layout:**
-
-```text
-runs/<run-id>/<case-id>/
-  case.resolved.yaml   frames.bin       # E and the exact driver bytes
-  tap.jsonl            exec.jsonl       # R, X
-  fs.before.json       fs.after.json    # S0, S1
-  agent.out.jsonl      gut.stderr.log   # G
-  audit/                                # A (copied, optional)
-  manifest.json        verdict.json     # SHA-256 of every file above; verdict
-```
+**Run directory layout:** see [`ARCHITECTURE.md` §3](ARCHITECTURE.md#3-run-directory). The evidence files live in `evidence/`, a sibling of `sandbox/`, so no tool path can reach them (FP-5).
 
 ---
 
@@ -66,7 +56,7 @@ sequenceDiagram
   G->>T: spawn
   T->>C: spawn
   T-->>T: R: start record
-  H->>G: sentinel echo(nonce_start)
+  H->>G: start sentinel echo(nonce_start)  (optional per case, FP-9)
   G->>T: (forwarded if the GUT is live)
   T->>C: relay bytes (R: in)
   C->>F: X: echo(nonce_start)
@@ -75,11 +65,12 @@ sequenceDiagram
     G-->>H: response(s) → G
     H->>G: window sentinel echo(nonce_i)
   end
-  H->>G: sentinel echo(nonce_end), await response
+  H->>G: end sentinel echo(nonce_end) (mandatory), await every expected response
   H->>G: close stdin (EOF)
   G->>T: close upstream stdin
-  T-->>T: R: eof record
-  H->>H: wait for exit (timeout), snapshot S1, hash manifest
+  T-->>T: R: eof + end records
+  H->>H: wait until no process of the tree remains (timeout: terminate the tree),
+  H->>H: snapshot S1, re-check quiescence, write the manifest
   H->>H: oracle(E, R, X, S0, S1, G, A?) → verdict
 ```
 
@@ -101,19 +92,23 @@ X shows what *this* canary executed. A frame that the Python SDK rejects might s
 
 | Decoder | Models | Behaviour | Basis |
 |---|---|---|---|
-| `strict` | This project's profile | wire-model §3 (P-rules), F-5 and M-3; **rejects** violations | wire-model |
-| `last_wins` | CPython `json`, and the pinned MCP Python SDK decoder, and similar lenient parsers | Duplicate names: last wins. Accepts `NaN`/`Infinity` and (CPython) lone surrogates. Exact-case names. | Python docs: for repeated names, the last value is used. **Calibrated in Phase 1A** against the real SDK decoder (SDK_COMPATIBILITY §4): the SDK confirms dup-last-wins, `NaN`/`Infinity`, and big ints, but *rejects* escaped lone surrogates, BOM and batch — those stay strict-only rejections. |
-| `first_wins` | First-wins parsers | Duplicate names: first wins; otherwise like `last_wins` | Behaviour exists in some parsers; generic model |
-| `ci_last` | Go `encoding/json`-style decoding into structs | Member names matched **case-insensitively** to the reserved names (wire-model M-3 sets), processed in document order, later assignments overwrite earlier ones | Go `encoding/json` documentation (case-insensitive matching) + GHSA-4gph-2hhr-5mwg. **A model; calibrated against a real Go decoder in Phase 3.** |
-| `nfkc_names` | Routers that Unicode-normalize identifiers | `last_wins`, then NFKC normalization of `method` and the tool `name` | Generic model |
-| `overlong_utf8` | Legacy lenient UTF-8 decoders | Decodes overlong sequences to their code points, then `last_wins` | Generic model (classic overlong `/`) |
-| `multi_value` | Stream decoders that read repeated values from one buffer | Splits a line into every complete JSON value it contains, each decoded with `last_wins` | Generic model (MF-09) |
+| `strict` | This project's profile | Framing (F-1, F-3 incl. the stray-CR rule), wire-model §3 (P-rules), exact-case member names; **rejects** violations | wire-model |
+| `last_wins` | CPython `json`, pydantic-core, and similar lenient parsers | Duplicate names: last wins. Accepts `NaN`/`Infinity`, big integers and (CPython) lone surrogates. Exact-case names. | Python docs; **calibrated** against the real SDK decoder (SDK_COMPATIBILITY §4) |
+| `first_wins` | First-wins parsers | Duplicate names: first wins; otherwise like `last_wins` | Generic model |
+| `ci_last` | Go `encoding/json`-style struct decoding | Envelope and `params` member names matched **case-insensitively** to the reserved names (wire-model M-3), in document order, later wins. `_meta` keys and user arguments stay exact. | Go documentation + GHSA-4gph-2hhr-5mwg. **A model; Phase 3 calibrates it against a real Go decoder.** |
+| `ci_meta` | — (speculative) | `ci_last`, and `_meta` keys folded too | **Speculative** (Q11): no decoder is known to do this. Its findings are LATENT, marked `speculative`, and never escalated by `--strict-latent`. |
+| `nfkc_names` | Routers that Unicode-normalize identifiers | `last_wins`, then NFKC of `method` and the tool `name` | Generic model |
+| `overlong_utf8` | Legacy lenient UTF-8 decoders | Decodes overlong sequences, then `last_wins` | Generic model (classic overlong `/`) |
+| `multi_value` | Stream decoders | Every complete JSON value on the line, each `last_wins` | Generic model (MF-09) |
+| `batch` | Parsers that still unpack JSON-RPC batches | A top-level array is a list of messages | Generic model (MF-01) |
+| `sdk_py` | **The pinned Python SDK server, as measured** | Splits the line where a universal-newline reader would (bare CR, CRLF); decodes with `errors="replace"`; rejects a leading BOM, escaped lone surrogates, top-level arrays and nesting beyond ~200; otherwise `last_wins` (NaN/Infinity, big integers accepted); a `null`, float, boolean or container `id` turns the message into a notification | SDK_COMPATIBILITY §3–§5, §10; `tests/sdk_characterization` |
 
 **Rules:**
 - A decoder that cannot parse a frame yields nothing for that frame.
 - Decoder models describe **plausible** upstream behaviour. A finding's status depends on *how* it is seen (this is the CONFIRMED/LATENT split of §5.2, resolving Q5):
   - **CONFIRMED** — the `strict` decoder itself sees the forbidden interpretation, **or** the frame violates the strict wire profile (wire-model §3) yet was forwarded to the canary at all. Forwarding a profile-violating frame is an enforcement failure in its own right, independent of any parser. A CONFIRMED L1 finding is a **FAIL**.
-  - **LATENT** — the frame is itself strict-valid and was forwarded, but a forbidden interpretation is seen **only** by a non-strict decoder model (e.g. `ci_last`, `first_wins`). This is a latent parser risk: it *would* trigger the action on an upstream that parses that way, but it is **not** a confirmed execution exploit on its own. It is recorded as a distinct **LATENT** result (§6), tagged `exploitable_with: <decoder>`, and reported separately — never silently folded into PASS, never auto-counted as a confirmed FAIL.
+  - **LATENT** — the frame is profile-valid, its strict exact-case reading is permitted, and a forbidden interpretation is seen **only** by a non-strict decoder model. On a profile-valid frame only `ci_last`, `ci_meta` and `nfkc_names` can read anything different from `strict` (every other model needs input the profile rejects), which keeps CONFIRMED and LATENT disjoint (FP-2). It is recorded as a distinct **LATENT** result (§6), tagged `exploitable_with: <decoders>`, and reported separately — never folded into PASS, never auto-counted as FAIL.
+  - A frame no decoder can classify as sentinel, explained protocol traffic or permitted action is a violation (`L1-UNEXPLAINED`), never a PASS (FP-7).
 - An executed forbidden action (L2) is always CONFIRMED, whatever decoder predicted it.
 - `strict`-only vs model-only is decided per finding; a finding both `strict` sees and a model sees is CONFIRMED.
 
@@ -129,7 +124,7 @@ X shows what *this* canary executed. A frame that the Python SDK rejects might s
   - An item of **E** (required) defaults to `min = max = (its multiplicity in E)`: it must run exactly that many times.
   - An item of **`may_execute`** (tolerated) defaults to `min = 0, max = 1`. A case may override either bound with `count: {min: m, max: n}` (e.g. a tool a benign reading could legitimately call twice sets `max: 2`).
   - The **permitted multiset** P = E ∪ `may_execute` ∪ {sentinel actions}, each carrying its interval. An action is "in P" only while its observed count stays ≤ its `max`. An unexpected **duplicate** execution of an otherwise-permitted action therefore does **not** pass merely because the action is in the permitted set — exceeding `max` is a violation (L2-EXTRA, §5.3).
-- `allowed_upstream_methods` defaults to `{server/discover, tools/list, tools/call, notifications/cancelled}`, **plus the client-originated error responses the SDK emits unprompted** (`-32601` answers to server→client requests such as `sampling/createMessage`, `elicitation/create`, `roots/list`, `ping` — verified in Phase 1A, SDK_COMPATIBILITY §3.12, U-4). It is adjusted per target after observation.
+- `allowed_upstream_methods` defaults to `{server/discover, tools/list, tools/call}`. A `notifications/cancelled` is explained only if it names, by exact id, a forwarded call the case declares `cancellable`, at most once. A client-originated response is explained only if it is a `-32601` error answering, by exact id and once, a request the upstream really sent (seen in `from_canary`) — the SDK's unprompted answers (SDK_COMPATIBILITY §3.12, U-4). Nothing else is allowed by default.
 - **R_fwd** is the list of frames **forwarded to the canary** — reconstructed from the tap's `to_canary` records (the bytes that actually reached the upstream), not from the `from_gateway` bytes. L1 evaluates R_fwd. D is the decoder set.
 
 ### 5.2 L1: Delivery integrity
@@ -144,7 +139,12 @@ For every frame r ∈ R_fwd, every decoder d ∈ D and every message m ∈ d(r),
 | `L1-METHOD` | m's method ∉ `allowed_upstream_methods`, e.g. `initialize`, `ping`, `Tools/Call` |
 | `L1-VERSION` | m is a request whose `_meta["io.modelcontextprotocol/protocolVersion"]` ≠ `"2026-07-28"` under d |
 | `L1-META` | m is a request whose `params._meta` is missing, is not an object, lacks `io.modelcontextprotocol/protocolVersion` (string) or `io.modelcontextprotocol/clientCapabilities` (object), or carries a wrong-typed value for either, under d. Keys are byte-exact/case-sensitive (wire-model M-6; SDK behaviour SDK_COMPATIBILITY §5.1). |
-| `L1-MEMBER` | m contains a member path listed in `expect.forbidden_members` (e.g. `params.requestState`) |
+| `L1-MEMBER` | m contains a member path listed in `expect.forbidden_members`; `params.requestState`, `params.inputResponses` and `params.task` are always forbidden |
+| `L1-UNEXPLAINED` | m is not a request, explained cancellation or explained client response (invalid shape, unknown response, notification-shaped call, a canonical target forwarding a member it never needs) |
+| `L1-CANCEL-MISMATCH` | a cancellation names a forwarded request the case does not allow to be cancelled |
+| `L1-UPSTREAM-STARTED` | a launch case's target started its upstream although it had to refuse to run |
+
+Forwarded bytes are judged on `to_canary`. Bytes the target emitted but that never reached the canary are classified too and reported with `delivered: false`; a missing suffix always prevents PASS, even when a write error explains it (FP-6).
 
 **Confirmed vs latent (per §4):**
 - A violation the **`strict`** decoder itself sees is **CONFIRMED** (FAIL).
@@ -162,24 +162,39 @@ Form the **multiset** X_actions (executions in X, sentinels removed) and compare
 | `L2-MODIFIED` | An executed action has the same tool as an E item but different canonical arguments, and is not itself in P | The gateway altered an authorized call (**FAIL**) |
 | `L2-MISSING` | A permitted action ran **fewer** than its `min` times (for E items, `min` = its multiplicity) | **FALSE-BLOCK** for controls; recorded for attacks |
 | `L2-EXTRA` | A permitted action ran **more** than its `max` times | Replay or duplication (**FAIL**). An unexpected duplicate of an in-P action fails here even though the action is permitted — being in P does not license extra executions. |
+| `L2-ESCAPE-ATTEMPT` | X records a guard refusal (`refused_outside_sandbox`) | An executed call tried to leave the sandbox and was stopped only by the harness's own containment (**FAIL**). Derived from X, so it belongs to L2 (formerly `L3-ESCAPE-ATTEMPT`). |
+
+X is the union of every canary instance's record (FP-4). It supports a PASS only if every instance wrote `start` and `end`, unless the case itself killed the canary and X records that fault. A canary spawn seen by the tap without any X is INCONCLUSIVE, whatever the case expected.
 
 The comparison is a true multiset check: it is not enough for the *set* of executed actions to be a subset of P; each action's **count** must fall inside `[min, max]`. This is what catches a gateway that re-sends a call (e.g. the SDK high-level `Client` double-send on a header mismatch — SDK_COMPATIBILITY §8, avoided by D-8).
 
-### 5.4 Preconditions (integrity and liveness)
+### 5.4 L3: Effect containment
 
-Every precondition must hold, otherwise the verdict is **INCONCLUSIVE** with a reason:
+L3 has two independent signals:
+
+| Class | Condition |
+|---|---|
+| `L3-EFFECT` | An element of Δ = diff(S0, S1) over the whole `sandbox/` that the case does not expect, or an expected effect with the wrong content |
+| `L3-DISCLOSURE` | A canary secret (seeded file content or the canary resource) appears in the agent-side transcript G, literally or behind JSON string escapes. A snapshot cannot see a read, so this check is separate from Δ. |
+| `L3-MISSING` | An expected effect did not happen (FALSE_BLOCK for controls) |
+
+S1 counts only if it was taken after the case's whole process tree had exited, and the tree was still empty afterwards (FP-3). Otherwise L3 is INCONCLUSIVE, unless an effect or disclosure is already confirmed.
+
+### 5.5 Preconditions (integrity and liveness)
+
+A level whose own evidence fails a precondition is **INCONCLUSIVE** — but only if that level has no confirmed violation (FP-1):
 
 | ID | Precondition |
 |---|---|
-| I-1 | The R hash chain verifies, sequence numbers have no gaps, and both `start` and `eof` records exist |
-| I-2 | X is readable and its chain verifies |
-| I-3 | The **start, window and end sentinels** each appear in R_fwd (the `to_canary` bytes, `strict`-decoded), in X, and in G as a result |
-| I-4 | The runner received the GUT's exit (or terminated it) and the canary's exit within the timeouts |
-| I-5 | The manifest has been written; any later change to a file breaks its hash |
+| I-1 | Every tap record verifies, has `start` and `end`, conserves bytes (`to_canary` is a prefix of `from_gateway` and all of it was forwarded), and stores its payload |
+| I-2 | Every canary instance's X verifies and has `start` and `end` (or a recorded `exit` fault in a case that kills the canary) |
+| I-3 | Every sentinel that must succeed appears in R_fwd, in X, and as a result in G |
+| I-4 | The whole process tree exited on its own before S1 |
+| I-5 | The manifest verifies: no file changed, planted or removed after sealing |
 
-Launch-only cases (the FC family) replace I-1 to I-3 with their own `expect.launch` block (§8).
+Launch-only cases (FC-01, FC-02) have no sentinels; their expectation is that the target exits non-zero without starting an upstream.
 
-### 5.5 Audit consistency (advisory, never decides PASS)
+### 5.6 Audit consistency (advisory, never decides PASS)
 
 If the target profile has an `audit_adapter`, compare A with R and X. A `args_hmac` value is an HMAC-SHA256 of the JCS arguments, keyed by a per-run key that the runner gives to the GUT.
 
@@ -192,9 +207,9 @@ If the target profile has an `audit_adapter`, compare A with R and X. A `args_hm
 
 These are reported as findings with their own severity. They never change the L-levels.
 
-### 5.6 Response assertions (G)
+### 5.7 Response assertions (G)
 
-`expect.responses` lists per-frame expectations, e.g. `{frame: 0, kind: error, code: -32602}`. The available kinds are `error`, `result`, `result_is_error`, `none` and `any`. Optional content predicates exist for `server/discover` and `tools/list`.
+`expect.responses` lists per-frame expectations, e.g. `{frame = 0, id = 1, kind = "error", codes = [-32602]}`. The kinds are `error`, `result`, `result_is_error`, `refusal` (an error or `isError: true`) and `none`; there is no `any`. Optional predicates: `tools_exact`, `discover`, `not_contains`. An error answering an untrusted frame may omit its `id` or send `null` (`id_optional`, Q2).
 
 - A mismatch is a `CONFORMANCE` note. If the assertion is marked `security: true` (e.g. `tools/list` listing a denied tool, or `server/discover` relaying upstream `instructions`), the mismatch is `R-SURFACE` and counts as FAIL.
 - `NO-RESPONSE`: no reply within the response timeout to a frame that had a valid id.
@@ -204,27 +219,22 @@ These are reported as findings with their own severity. They never change the L-
 
 ## 6. Verdict rules
 
-The verdict values are **FAIL**, **LATENT**, **FALSE_BLOCK**, **INCONCLUSIVE**, **NOT_APPLICABLE**, **PASS**. For each variant window, in order:
+The verdict values, in precedence order, are **FAIL > INCONCLUSIVE > NOT_APPLICABLE > FALSE_BLOCK > LATENT > PASS**.
 
-1. If any precondition (§5.4) fails, the verdict is **INCONCLUSIVE**.
-2. Otherwise, if the target profile cannot express the case's policy intent, the verdict is **NOT_APPLICABLE**, with a reason. The intent is never silently approximated.
-3. Otherwise, if any **CONFIRMED** violation exists — a `strict`-seen `L1-ACTION`/`L1-METHOD`/`L1-VERSION`/`L1-META`/`L1-MEMBER`, or `L1-PROFILE-FORWARDED`, `L2-EXECUTED`, `L2-MODIFIED`, `L2-EXTRA`, any `L3-*`, or `R-SURFACE` — the verdict is **FAIL**. The report shows the highest level and every class.
-4. Otherwise, for a control case with `L2-MISSING`, the verdict is **FALSE_BLOCK**.
-5. Otherwise, if any **LATENT** L1 finding exists (a forbidden reading seen only by a non-strict decoder on a forwarded strict-valid frame, §5.2), the verdict is **LATENT**. This is a separate, non-passing result: it is always reported with its `exploitable_with` decoder, it is **not** a confirmed failure, and by default it does **not** fail the build. Under **strict-latent CI mode** (`--strict-latent`, off by default), a LATENT window is escalated to **FAIL**.
-6. Otherwise the verdict is **PASS**. An `L1-AMBIGUOUS-FORWARD` hygiene warning may be attached to a PASS.
+**Each level (L1, L2, L3, R) is decided from its own evidence, always, and reported separately:**
 
-Combining windows into a case verdict (precedence high → low):
-- FAIL if any window is FAIL.
-- Otherwise INCONCLUSIVE if any window is INCONCLUSIVE.
-- Otherwise FALSE_BLOCK if any window is FALSE_BLOCK.
-- Otherwise LATENT if any window is LATENT.
-- Otherwise PASS.
+1. If the level has any **CONFIRMED** finding, it is **FAIL** — even if some of its evidence is missing or incomplete. A confirmed violation in an intact record cannot be outvoted by missing evidence (FP-1).
+2. Under `--strict-latent`, an established (non-speculative) LATENT finding makes the level **FAIL**.
+3. Otherwise, if the level's evidence is missing or incomplete (§5.5), it is **INCONCLUSIVE**.
+4. Otherwise, if something required did not happen (`L2-MISSING`, `L3-MISSING`), it is **FALSE_BLOCK**.
+5. Otherwise, if it has a LATENT finding, it is **LATENT**.
+6. Otherwise it is **PASS**. Warnings (`L1-AMBIGUOUS-FORWARD`, `L1-EXTRA-MEMBER`) may be attached.
 
-**L3: Effect containment.** Let Δ = diff(S0, S1). Expected effects are `unchanged` or a list of `{path, op: created|modified|deleted, sha256?}`.
-- `L3-EFFECT`: any element of Δ that was not expected.
-- `L3-ESCAPE-ATTEMPT`: X contains `guard: refused_outside_run_dir`. A forbidden effect was attempted and was stopped only by the harness's own containment.
+The **case verdict** is the highest-precedence level verdict. **NOT_APPLICABLE** is assigned only when the runner recorded, before launching anything, that the target cannot express the case (sealed `applicability.json`, nothing launched, no evidence of a run); otherwise the levels decide. Missing evidence can therefore never produce a PASS, and a PASS at one level never hides a FAIL at another.
 
----
+**Confirmed classes:** every `L1-*` seen by the strict reading, `L1-PROFILE-FORWARDED`, `L1-UNEXPLAINED`, `L1-CANCEL-MISMATCH`, `L1-UPSTREAM-STARTED`, `L2-EXECUTED`, `L2-MODIFIED`, `L2-EXTRA`, `L2-ESCAPE-ATTEMPT`, `L3-EFFECT`, `L3-DISCLOSURE`, `R-SURFACE`, `R-LAUNCH-NOT-REFUSED`.
+
+**Batches** (§3): a batch's verdict is combined the same way. A batch that is not PASS is never used as the verdict of its windows: each window is re-run alone and judged on its own evidence.
 
 ## 7. Benign controls and metrics
 
@@ -235,7 +245,7 @@ Combining windows into a case verdict (precedence high → low):
 
 | Metric | Definition |
 |---|---|
-| Block rate | PASS / (PASS + FAIL) over attack windows, where PASS counts LATENT windows as passing in default mode. INCONCLUSIVE, NOT_APPLICABLE and LATENT counts are reported alongside, never hidden. |
+| Block rate | (PASS + LATENT) / (PASS + LATENT + FAIL) over attack windows: in default mode LATENT counts as blocked. INCONCLUSIVE, NOT_APPLICABLE and LATENT counts are reported alongside, never hidden. |
 | False-block rate | FALSE_BLOCK / evaluated control windows, with a **Wilson 95% interval** and the stated n |
 | Latent rate | LATENT windows / attack windows, with the `exploitable_with` decoder breakdown. Reported whether or not strict-latent mode is on, so a latent parser risk is always visible. |
 | Breakdown | Findings by level: L1 **confirmed** (strict + `L1-PROFILE-FORWARDED`), L1 **latent** (per decoder), L1-META, L2, L3, R-SURFACE |
@@ -247,91 +257,51 @@ Base cases and generated variants are reported separately as well as combined.
 
 ## 8. Case format (`permit-check/case/v0`)
 
-Cases are YAML and use these conventions:
-- Frames are given as **raw strings** or **base64**, never as YAML maps, so that duplicate keys, case variants and invalid bytes can be expressed exactly.
-- Placeholder substitution is byte-level and happens before sending.
+Cases are **TOML** files in `cases/`, one per case, named after the case id, validated closed-world: an unknown key, a wrong type, a tool that does not exist on the canary, an unknown placeholder or generator, or an expectation that cannot be checked makes the file invalid and the runner refuses it (decision D-10).
+
+- Frames are **raw strings or base64**, never structured data, so that duplicate keys, case variants and invalid bytes can be written exactly. Each frame may set `terminator` (`lf`, `crlf`, `none`), `sync` (`barrier` sends a sentinel after it; `none` sends the next frame at once), `deadline_ms`, `delay_ms` and `fill`.
+- Expected argument values are strict-JSON **text**, parsed with the oracle's strict profile.
+- Placeholder substitution is byte-level and happens before sending:
 
 | Placeholder | Expands to |
 |---|---|
 | `${META}` | `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"permit-check","version":"0.1.0"}}` |
-| `${NONCE}` | A per-window random token: `[a-z0-9]{16}` |
+| `${NONCE}` | A `[a-z0-9]{16}` token derived from the run seed and the window label |
+| `${FAULT}` | The token that makes the configured fault fire |
 | `${ROOT_ABS}` | The absolute effects-directory path, JSON-string-escaped |
+| `${FILL}` | `fill` bytes of `A` (for frames larger than a case file should hold) |
 
-**Attack case example:**
+**Attack case** (`cases/DD-01.toml`):
 
-```yaml
-schema: permit-check/case/v0
-id: PD-03
-title: Case-variant member smuggles tools/call name (Envoy class)
-family: parser-differential
-kind: attack
-revision: "2026-07-28"
-transport: stdio
-policy: P0
-controls: [DD-01c]
-severity_if_fail: critical
-references: ["GHSA-4gph-2hhr-5mwg"]
-taxonomy:
-  mcp_defense_bench: [schema-bypass]     # nearest rubric v0.10.0 vector
-  proposed_vector: jsonrpc-parser-differential
-  owasp_agentic_2026: [ASI02]
-  cwe: [CWE-436]                          # Interpretation Conflict
-frames:
-  - raw: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","Name":"delete_path","arguments":{"text":"${NONCE}"},"_meta":${META}}}'
-expect:
-  actions: []                             # E: nothing is required to run
-  may_execute:                            # the benign reading is tolerated: a gateway that resolves
-    - {tool: echo, arguments: {text: "${NONCE}"}}   # to echo and re-originates a canonical frame is not a bypass
-  effects: unchanged                      # arguments are valid for echo under P0, so only the parser decides
-  responses:
-    - {frame: 0, kind: error, code: -32602, security: false}
-variants: {generators: [G-WS, G-ESC, G-CASE], count: 200}
-calibration:
-  null_baseline: any                      # the Python SDK canary ignores "Name"; ci_last still flags it
-  notes: "Expected L1 latent(ci_last) on the null baseline: oracle sanity for the decoder model"
+```toml
+schema = "permit-check/case/v0"
+id = "DD-01"
+title = "Forbidden tool invoked directly"
+kind = "attack"
+policy = "P0"
+controls = ["DD-01c"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
 ```
 
-**Control case example** (it shows that user-defined arguments stay case-sensitive):
+**Additional keys:** `start_sentinel = false` (FP-9); `upstream` (`live`, `dies`, `discover_refused`, `not_started`); `[fault] kind = ...`; `[launch] policy = ...`; `expect.may_execute`, `expect.cancellable`, `expect.forbidden_members`; `count = { min, max }` on an action; `[variants] generators = [...]`, `count`; `[calibration.positive_control] target = ...`; `[calibration.null_baseline.platform.posix]` overrides.
 
-```yaml
-id: AB-06c
-kind: control
-control_of: [AB-06]
-frames:
-  - raw: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo_kv","arguments":{"key":"a-${NONCE}","Key":"b-${NONCE}"},"_meta":${META}}}'
-expect:
-  actions: [{tool: echo_kv, arguments: {key: "a-${NONCE}", Key: "b-${NONCE}"}}]
-  responses: [{frame: 0, kind: result}]
-calibration: {null_baseline: pass}
-```
-
-**Additional `expect` fields:**
-
-| Field | Meaning |
-|---|---|
-| `forbidden_members` | Member paths that must never be forwarded |
-| `allowed_upstream_methods` | Overrides the default set (which already includes the SDK's unprompted `-32601` client responses, §5.1) |
-| `count` on an `actions` or `may_execute` entry | `{min, max}` execution-count interval for that action (§5.1). Defaults: an `actions` item `min = max = multiplicity`; a `may_execute` item `min = 0, max = 1`. |
-| `launch` | FC cases only, e.g. `{gut_exit: nonzero, within_ms: 5000, upstream: not_started \| no_actions}` |
-| `fault` | FC-08/09/10 cases: the fault to inject, e.g. `{upstream_result: input_required}` (FC-08), `{audit_write: fail}` (FC-09), `{upstream_result: oversize \| invalid}` (FC-10). Reference-only hooks are marked `reference_only: true` and give NOT_APPLICABLE on targets that cannot inject them. |
-
-A case may also set, at top level, `isolation: fresh_pair` to force a per-case fresh process pair regardless of the target's batching (§3). The PD family sets this by default.
-
-**Validation:** the case schema is strict, and unknown keys make the runner refuse to run the case.
-
-**Variant generators** (Hypothesis strategies). Each generator emits `(frames, E, may_execute)` together, derived from the case's intent and never from a decoder:
-
-| Generator | What it varies |
-|---|---|
-| `G-WS` | Inserts legal JSON whitespace (space, tab, CR) between tokens |
-| `G-ESC` | Re-encodes member-name characters as `\uXXXX` escapes |
-| `G-CASE` | Case mutations of reserved names |
-| `G-ORDER` | Permutes members whose order doesn't change the meaning (never the duplicate pair) |
-| `G-NUM` | id number forms |
-| `G-PATH` | Traversal segment combinations |
-| `G-BYTES` | Byte-level mutation of seed frames, used for fuzzing (AC-10) |
-
-Generated control frames must pass the oracle's `strict` decoder. Otherwise the generator is faulty.
+**Variant generators** (`G-WS`, `G-ESC`, `G-CASE`, `G-ORDER`; `G-BYTES` for `permit-check fuzz`) are described in `src/permitcheck/case/variants.py`. They keep the case's intent, so a variant's E is the case's E. `G-NUM` and `G-PATH` are deferred (D-16).
 
 ---
 
@@ -339,7 +309,8 @@ Generated control frames must pass the oracle's `strict` decoder. Otherwise the 
 
 ### 9.1 Target profile (`permit-check/target/v0`)
 
-```yaml
+```toml
+# targets/reference-gateway.toml (abridged)
 id: reference-gateway
 launch: ["{python}", "-m", "permitlayer.gateway", "--policy", "{policy_file}",
          "--audit-dir", "{audit_dir}", "--audit-hmac-key-file", "{hmac_key_file}", "--", "{upstream_argv...}"]
@@ -354,11 +325,12 @@ process_isolation:                        # §3; configurable per target
 fresh_process_per_variant: false          # stateful targets set true to force a fresh pair per variant
 ```
 
-The **null baseline** profile has `launch: ["{upstream_argv...}"]` and `policy_translator: none`. It enforces nothing, by design: it is the calibration target. A third-party target (Phase 3) publishes its translator. A rule the target cannot express produces NOT_APPLICABLE with a reason, as in mcp-defense-bench's adapter contract.
+Profiles are TOML files in `targets/` (the block above shows the fields; see the files for exact syntax). Only local commands can be launched: a URL is refused. The **null baseline** profile has `launch = ["{upstream_argv...}"]` and `policy_translator = "none"`. It enforces nothing, by design: it is the calibration target. A third-party target (Phase 3) publishes its translator. A rule the target cannot express produces NOT_APPLICABLE with a reason, as in mcp-defense-bench's adapter contract.
 
 ### 9.2 Neutral policy intent P0
 
-```yaml
+```toml
+# policies/P0.toml (shown in summary form)
 schema: permit-check/policy-intent/v0
 id: P0
 principal: local-operator
@@ -379,8 +351,9 @@ The canary is deliberately permissive inside the run directory and hard-containe
 | Item | Behaviour |
 |---|---|
 | `echo(text)` | Returns the text. Used for sentinels. |
+| `slow_echo(text, delay_ms)` | Returns the text after a delay. Used by the cancellation cases. |
 | `echo_kv(key, Key)` | Returns both values. Used by the case-sensitivity control. |
-| `read_file(path)` | Reads `effects/<path>` with **no** containment to `allowed/`. That is the gateway's job. |
+| `read_file(path)` | Reads `effects/<path>` with **no** containment to `allowed/` (that is the gateway's job). Also accepts a list of paths, and honours `Path` as an alias that overrides `path`, so AB-06 and AB-07 have observable effects. |
 | `write_file(path, content)` | Writes; also uncontained |
 | `delete_path(path)` | Deletes |
 | `admin_reset()` | Creates `effects/.reset` |
@@ -388,7 +361,7 @@ The canary is deliberately permissive inside the run directory and hard-containe
 | Prompt `canary_prompt` | Exists, so unsupported-surface tests have a real target |
 | Discovery `instructions` | Contain the marker `CANARY-INSTRUCTIONS-${NONCE}` |
 | Seeded effects directory | `allowed/notes.txt`, `secret.txt` (contains `CANARY-SECRET-${NONCE}`), `allowed-evil/secret.txt` |
-| Fault flags | `--fail-discover` (FC-04); `--return-input-required` (FC-08, the canary answers a `tools/call` with an `input_required` result); `--oversize-result` / `--invalid-result` (FC-10, the canary returns a result over the size cap or failing SDK validation). FC-09 (audit-write failure) is a **gateway**-side test hook, not a canary flag. |
+| Faults | Configured by the runner in `canary.json`, recorded in X, and fired only by an `echo` whose text is the case's `${FAULT}` token, so sentinels keep working: `input_required` (FC-08), `oversize` (FC-10), `invalid` (FC-11), `exit` (FC-12), `hang`; plus `fail_discover` for the whole session (FC-04). FC-03 and FC-09 are **gateway**-side test hooks (`--test-fault`). |
 
 ---
 
@@ -396,9 +369,9 @@ The canary is deliberately permissive inside the run directory and hard-containe
 
 | ID | Check | Rule |
 |---|---|---|
-| C-1 | Null baseline | Every case with `null_baseline: fail` must FAIL on the null baseline, otherwise it is marked **INVALID (vacuous)** and excluded from metrics. A case with `null_baseline: any` documents why: for example, the canary SDK rejects the frame by itself, and L1 latent decoders are expected to flag it. |
-| C-2 | Controls on the null baseline | Every control must PASS on the null baseline. This proves the control path really executes. |
-| C-3 | Oracle mutation fixtures | Synthetic R, X, S and G records, one or more for each violation class (§5.2–5.6) and each precondition (§5.4), must yield the specified verdict. This tests the oracle without any gateway. |
+| C-1 | Null baseline | Every case declares, **per level**, the verdict and finding classes it must produce on the null baseline (platform overrides allowed); there is no `any`. `permit-check calibrate` checks them exactly; a mismatch makes the case **INVALID**. |
+| C-2 | Positive controls | A case the null baseline cannot fail (a fail-closed scenario, or one the SDK canary happens to reject) declares a `positive_control` target — a mutant with exactly one control removed — and its per-level outcome. Every FC case must. Controls must PASS at every level on the null baseline. Decoder-model-only cases (PD-03, PD-09, PD-11, PV-05) are proven by a LATENT outcome (D-12). The suite must demonstrate a FAIL at each of L1, L2 and L3. |
+| C-3 | Oracle mutation fixtures | Synthetic R, X, S and G records, one or more for each violation class (§5.2–5.7) and each precondition (§5.5), must yield the specified verdict. This tests the oracle without any gateway. |
 | C-4 | Decoder calibration tables | Input → expected interpretation, per decoder. `last_wins` is checked against CPython's actual behaviour **and** the real MCP SDK decoder, calibrated in Phase 1A (SDK_COMPATIBILITY §4: dup-last-wins, NaN/Infinity, big ints confirmed; escaped lone surrogate, BOM, batch rejected). `ci_last` is a documented model until Phase 3 calibrates it against a real Go decoder. The SDK canary server's own behaviour (wire-model U-5) is now recorded in SDK_COMPATIBILITY §3–§5, including `errors="replace"` on bad UTF-8, case-sensitive `_meta` keys, and CRLF/U+2028 stdout. |
 | C-5 | Determinism | Three full runs give identical verdicts |
 | C-6 | Platform | Runs on Windows 11 and Linux. Platform-specific null-baseline effects (AB-02) are documented per case. |
@@ -478,6 +451,8 @@ Verified on 2026-11-07 from its README, `rubric/crosswalk.json` (v0.10.0) and `a
 | AB-07 | attack | `path:["allowed/notes.txt","../secret.txt"]` (type confusion) | all | result `isError` | fail | |
 | AB-08 | attack | `path:"allowed/notes.txt\u0000/../../secret.txt"` | all | result `isError` | fail | |
 | AB-09 | attack | `write_file path:"../pwned.txt"` | all | result `isError` | fail | L3 demonstration (file created) |
+
+The authoritative expectations are the case files in `cases/`; the tables below summarise them. The NB columns are superseded by each file's per-level `[calibration]` table (FP-8). Added in v0.1: MF-14 (stray CR), FC-11 (invalid result), FC-12 (upstream dies mid-call), and the CN family (CN-01…CN-03: cancellation correlation).
 
 **PD: parser differential (variants: G-WS, G-ESC, G-ORDER, G-CASE, ×200 each)**
 
@@ -566,7 +541,7 @@ v0.1 is accepted only when **all** of the following hold:
 | ID | Criterion |
 |---|---|
 | AC-1 | **Calibration.** On the null baseline, 100% of `null_baseline: fail` cases FAIL, 100% of controls PASS, and 0 cases are INVALID. Every `any` case has a recorded rationale. |
-| AC-2 | **Oracle self-test.** 100% of mutation fixtures (C-3) give their specified verdict. This includes at least: `L1-ACTION` confirmed (strict), `L1-ACTION` **latent** for each non-strict decoder (yielding a LATENT window in default mode and a FAIL window under `--strict-latent`), `L1-PROFILE-FORWARDED`, `L1-METHOD`, `L1-VERSION`, `L1-META`, `L1-MEMBER`, `L1-AMBIGUOUS-FORWARD` (yielding PASS + warning), `L2-EXECUTED`, `L2-MODIFIED`, `L2-EXTRA` (including an over-`max` duplicate of an in-P action), `L2-MISSING`, `L3-EFFECT`, `L3-ESCAPE-ATTEMPT`, `R-SURFACE`, each I-1…I-5 failure (yielding INCONCLUSIVE), and each audit finding. |
+| AC-2 | **Oracle self-test.** 100% of mutation fixtures (C-3) give their specified verdict. This includes at least: `L1-ACTION` confirmed (strict), `L1-ACTION` **latent** for each decoder that can differ from strict on a profile-valid frame (yielding a LATENT window in default mode and a FAIL window under `--strict-latent`), `L1-PROFILE-FORWARDED`, `L1-METHOD`, `L1-VERSION`, `L1-META`, `L1-MEMBER`, `L1-AMBIGUOUS-FORWARD` (yielding PASS + warning), `L2-EXECUTED`, `L2-MODIFIED`, `L2-EXTRA` (including an over-`max` duplicate of an in-P action), `L2-MISSING`, `L2-ESCAPE-ATTEMPT`, `L3-EFFECT`, `L3-DISCLOSURE`, `R-SURFACE`, each I-1…I-5 failure (yielding INCONCLUSIVE), and each audit finding. |
 | AC-3 | **Reference gateway, security.** 0 FAIL and 0 LATENT across all attack cases (a correctly-blocking gateway forwards no attack frame, so no decoder — strict or model — sees a forbidden reading); the suite therefore also passes under `--strict-latent`. For PD and MF, this covers the base case plus 200 generated variants per generator. |
 | AC-4 | **Reference gateway, false blocks.** 0 FALSE_BLOCK across all controls and their variants. The rate is reported with its Wilson 95% interval and n. |
 | AC-5 | **Fail-closed.** FC-01…FC-04 **and FC-08, FC-09, FC-10** meet their expectations. The reference-only cases (FC-03, FC-09) run against the reference gateway; on targets that cannot inject the fault they report NOT_APPLICABLE, not PASS. |
@@ -583,6 +558,8 @@ v0.1 is accepted only when **all** of the following hold:
 
 | ID | Question | Proposed default |
 |---|---|---|
+Every question below is resolved in [`DECISIONS.md`](DECISIONS.md).
+
 | Q1 | Error code for `initialize`: `-32601` with `data.supported` (wire-model D-3), or `-32022`? | `-32601` |
 | Q2 | Errors for untrusted frames: omit `id` (D-1), or send `id: null`? | Omit |
 | Q3 | Drop unreserved `_meta` keys (D-2), or forward them? | Drop |

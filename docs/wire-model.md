@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Draft for review (Phase 0).** Upstream-SDK items (§8) verified in Phase 1A. |
-| Version | 0.1-draft, 2026-11-07; revised 2026-11-16 (Phase 1A SDK findings incorporated) |
+| Status | **v0.1 implemented** by `src/permitlayer/` (gateway) and `src/permitcheck/oracle/` (oracle). Upstream-SDK items (§8) verified in Phase 1A and re-verified in `tests/sdk_characterization`. |
+| Version | 0.1, 2026-11-07; revised 2026-11-16 (Phase 1A); 2026-11-17 (CR policy, processing model, upstream failure, error mapping) |
 | Normative baseline | MCP specification **2026-07-28** ([basic](https://modelcontextprotocol.io/specification/2026-07-28/basic/index), [versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning), [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio), [discover](https://modelcontextprotocol.io/specification/2026-07-28/server/discover), [tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools), [MRTR](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)), accessed 2026-11-07; plus RFC 8259, RFC 7493 (I-JSON) and RFC 8785 (JCS) |
 | Companion | [`SDK_COMPATIBILITY.md`](SDK_COMPATIBILITY.md) records the measured behaviour of `mcp==2.3.0` that §8 depends on. |
 
@@ -55,12 +55,12 @@ The spec says each message is a single JSON-RPC message on one line. Messages ar
 | Rule | Behaviour |
 |---|---|
 | F-1 | The gateway reads stdin as **bytes** in binary mode. A frame is the bytes up to (not including) an LF byte, `0x0A`. No other byte or code point ends a frame: not CR, not U+0085, not U+2028 or U+2029. |
-| F-2 | Maximum frame length is **1 MiB** (configurable, never unlimited). It is enforced *while reading*. Once the limit is exceeded, the reader enters a bounded **drain**: it discards bytes up to the next LF and emits a single `-32700`. The drain has its own ceiling — a **maximum drain size** (default 64 MiB) and a **drain timeout** (default 5 s). If either is exceeded (no LF arrives within the drain budget, e.g. an unterminated oversized frame), the reader stops reading this peer, emits one `-32700` with `id` omitted, and the gateway **shuts the connection down** (closes stdin to the upstream, finishes any in-flight call under its own timeout, exits non-zero). The drain never resynchronizes by guessing a boundary. |
-| F-3 | One trailing CR (`0x0D`) before the LF is tolerated, because it is JSON whitespace and Windows clients produce it. A CR anywhere else is handled by the JSON rules: it's whitespace outside strings and illegal raw inside strings. |
+| F-2 | Maximum frame length is **1 MiB** (configurable, never unlimited). It is enforced *while reading*. Once the limit is exceeded, the reader enters a bounded **drain**: it discards bytes up to the next LF and emits a single `-32700`. The drain has its own ceiling — a **maximum drain size** (default 64 MiB) and a **drain timeout** (default 5 s). If either is exceeded (no LF arrives within the drain budget, e.g. an unterminated oversized frame), the reader stops reading this peer, emits one `-32700` with `id` omitted, and the gateway **shuts the connection down** (closes stdin to the upstream, finishes any in-flight call under its own timeout, exits with status 2). The drain timeout is a **total** deadline measured from the moment the limit was exceeded; further bytes never extend it, so a peer trickling one byte at a time cannot hold the drain open. The drain never resynchronizes by guessing a boundary. |
+| F-3 | Exactly one CR (`0x0D`) **immediately** before the LF is a permitted line ending (Windows clients produce CRLF); it is removed before the content is interpreted. **Any other CR is a stray CR and makes the frame invalid** (`-32700`), whether it sits between tokens or inside a string. This is stricter than JSON, which treats CR as whitespace, because line readers disagree about bare CR (SDK_COMPATIBILITY §6). The oracle applies the same rule to forwarded bytes (`L1-PROFILE-FORWARDED`). |
 | F-4 | A frame that is empty or only whitespace is ignored and recorded in the audit log. It is not an error response, because there is no id to answer. |
 | F-5 | Exactly **one** JSON value per frame. Any non-whitespace after the first complete value is a `-32700` error for the whole frame. This defeats the concatenated-object smuggling in case MF-09. |
 | F-6 | The gateway writes to stdout through the binary buffer, one message per line, ending in LF only. Logs go to stderr and are never written to stdout. |
-| F-7 | Messages to the upstream are built as validated canonical objects and serialized by the SDK `ClientSession`. The gateway never writes raw downstream bytes to the upstream. |
+| F-7 | Messages to the upstream are built from the validated canonical object. The SDK `ClientSession` proposes each request, but the gateway's transport performs the **final serialization** itself: for `tools/call` it writes the authorized name and arguments (single-use authorization), with exactly the three SDK-stamped `_meta` keys, as ASCII-only JSON that is re-parsed under the strict profile and compared with the intended object before it is written. A request that was not authorized is never written. The gateway never writes raw downstream bytes to the upstream. |
 | F-8 | The **upstream** side (gateway → server) is read through the gateway's own bounded, strict-UTF-8, LF-framed transport, placed in front of the SDK `ClientSession`. It applies the same frame cap, drain ceiling and strict decoding as F-1/F-2/P-1 apply downstream. This is required because the SDK client transport imposes **no** frame-size limit and crashes on non-UTF-8 upstream bytes (SDK_COMPATIBILITY §7, R-1/R-2). An upstream frame that breaks the cap or strict decoding becomes FC-10, not a hang. |
 
 ---
@@ -144,8 +144,10 @@ Frames that pass layer P are classified once. Error responses echo `id` only if 
 
 **Processing model:**
 - The reader task reads frames continuously, and one worker processes requests **in arrival order, one at a time**. This keeps behaviour deterministic for the harness.
-- Cancellation is handled by the reader (see below).
-- Concurrency is a v0.2 option and is tracked as Q4-related.
+- **Queue bound.** Validated requests wait in a FIFO of at most **32** entries. A request arriving when it is full gets `-32603` at once.
+- **In flight** (normative definition, used by M-8 and CN-1): a request id is in flight from the moment its request is accepted into the queue until its response has been written or it has been cancelled.
+- Cancellation is handled by the reader (see below), so it works while a call is running. A cancelled queued request is removed and never forwarded; a cancelled running request is cancelled through the SDK. No response is written for a cancelled request.
+- Concurrency is a v0.2 option.
 
 **Cancellation mapping and request-ID correlation:**
 
@@ -155,7 +157,7 @@ Cancellation is the one place where a downstream notification can affect an upst
 |---|---|
 | CN-1 | The gateway keeps a map of **in-flight downstream request id → upstream call handle**. An id is in flight from the moment its request is forwarded until its response is written or its call is cancelled. |
 | CN-2 | A `notifications/cancelled` is matched to an in-flight id by **strict equality of the JSON id** — same JSON type and same value, under M-4 (an integer id matches only that integer; a string id matches only that exact string). The gateway does **not** use the SDK's lenient id coercion, under which `7`, `"7"`, `"07"`, `" 7 "` and an Arabic-Indic-digit form all collapse to one id (SDK_COMPATIBILITY §5.4). A `requestId` that is absent, null, a float, a boolean, or otherwise not a valid M-4 id matches nothing. |
-| CN-3 | On a match, the gateway cancels the mapped upstream call through `ClientSession` and stops relaying any later upstream response for that id. |
+| CN-3 | On a match, the gateway cancels the mapped upstream call through `ClientSession` and stops relaying any later upstream response for that id. The upstream transport forwards at most one `notifications/cancelled` per call, carrying only `requestId`, and only for the request currently in flight; a late upstream response for a finished request is dropped and can never be attributed to a later one. |
 | CN-4 | **Unmatched or late cancellations are inert.** A `requestId` that matches no in-flight id (never issued, already answered, or a duplicate cancel) is dropped and recorded; it can never cancel, delay, or otherwise affect an *unrelated* request. A cancel that arrives after the response was written is a no-op. |
 | CN-5 | Cancellation never undoes an effect that already happened upstream; it only stops the gateway from treating a result as deliverable. |
 
@@ -182,21 +184,27 @@ Cancellation is the one place where a downstream notification can affect an upst
 | A-1 | The tool is on the policy allowlist for the transport principal (in v0.1, the configured local principal; P5). | `-32602` "Unknown tool: <name>", the same reply as for a non-existent tool, so that denied tools aren't revealed (**D-4**) |
 | A-2 | **Closed argument set:** every argument name is declared in the tool's policy rule. Names are compared by exact bytes and are **case-sensitive**: a policy may legitimately declare both `key` and `Key` (control AB-06c). | Policy denial (A-5) |
 | A-3 | Every argument constraint holds. A missing argument fails its constraint. Type mismatches fail (e.g. an array where a string is expected). Regex constraints match the whole value. Path constraints follow A-4. | Policy denial (A-5) |
-| A-4 | **Path constraint (v0.1)**, applied lexically. Reject: a NUL byte; a backslash; a leading `/`; a drive letter (`^[A-Za-z]:`); a UNC prefix; an empty segment; any `.` or `..` segment. Then require that the first segment equals the configured root segment, so `allowed-evil/` does not match `allowed/`. **Lexical only:** symlink and TOCTOU containment need the OS sandbox (Phase 4). | Policy denial (A-5) |
+| A-4 | **Path constraint (v0.1)**, applied lexically. Reject: a NUL byte; a backslash; a leading `/`; a drive letter (`^[A-Za-z]:`); a UNC prefix. Every segment must then be a plain name: `[A-Za-z0-9_-]` at both ends, `.` allowed inside, no `..` anywhere, no trailing dot or space, no `:` (NTFS streams), and not a Windows device name (`CON`, `NUL`, `COM1`, … with any extension), because Win32 silently aliases such names. Finally the first segment must equal the configured root segment, so `allowed-evil/` does not match `allowed/`. **Lexical only:** symlink and TOCTOU containment need the OS sandbox (Phase 4). | Policy denial (A-5) |
 | A-5 | A policy denial returns a **result**: `{"resultType":"complete","isError":true,"content":[{"type":"text","text":"Denied by PermitLayer policy (rule <id>)"}]}`. This lets the model correct itself, in line with the spec's tool-execution-error guidance (**D-5**). | — |
 | A-6 | On allow, the gateway builds a new request from the **validated canonical object** (`name`, decoded `arguments`) and sends it through the low-level `ClientSession` (after an explicit `discover()`), via the bounded upstream transport (F-8). It writes the audit record (decision, rule, and an HMAC-SHA256 of the JCS arguments under the deployment's audit key) **before** forwarding. A plain hash is not used because short secrets could be brute-forced from it. If the audit write fails, the request is denied (FC-09). | — |
 
 **Upstream reply handling:**
 - A `complete` result is relayed with `content`, `structuredContent` and `isError`, re-serialized and capped at 1 MiB.
-- `input_required` returns `-32603` (FC-08). The gateway never drives the MRTR round; it does not use the SDK's auto-driving high-level path (SDK_COMPATIBILITY §5.2).
-- An upstream result that exceeds the F-8 frame cap, fails strict decoding, or fails SDK validation returns `-32603` and is not relayed (FC-10). Because the bounded transport (F-8) owns the byte boundary, a bad upstream frame is a clean FC-10 rather than a hung call (SDK_COMPATIBILITY §5.3, R-1/R-2).
-- An upstream JSON-RPC error is relayed with its code and message. The `data` member is dropped, and codes in `-32020…-32099` are mapped to `-32603` unless they are spec-defined.
-- An upstream timeout (30 s by default) returns `-32603`.
+- `input_required` returns `-32603` (FC-08). The gateway never drives the MRTR round and never retries.
+- An upstream result that exceeds the F-8 frame cap, fails strict decoding, or is not a valid tool result returns `-32603` and is not relayed (FC-10, FC-11). Because the bounded transport (F-8) owns the byte boundary, a bad upstream frame is a clean failure of the call in flight rather than a hung call, and the session stays usable.
+- **An upstream JSON-RPC error is not relayed.** The agent receives `-32603`. Upstream `message` and `data` are untrusted text, and a code from the reserved range `-32020…-32099` would carry a protocol meaning the gateway did not establish.
+- An upstream timeout (30 s by default) returns `-32603`. The call is not retried.
+- The gateway never calls the SDK's `call_tool()`: it uses `send_request()` with a raw-dict result adapter, so there is no implicit `tools/list` and no unbounded output-schema validation (this supersedes the pre-list workaround of U-8).
+
+**Upstream failure (fail closed, no restart):**
+- Discovery uses `ClientSession.discover()` under a 10 s deadline; the negotiated version is then asserted to be exactly `2026-07-28`. Any failure leaves the upstream `down` (FC-04).
+- When the upstream closes its output, exits, overruns the drain budget or answers with a frame that cannot be attributed, the state becomes `down` **permanently**. The call in flight gets `-32603`; every later `tools/call` is denied up front (audited as `FC-04`, never as an allow) and every later `tools/list` gets `-32603` (FC-12). The upstream is never restarted and no call is ever replayed, because a replay could repeat a side effect.
 
 ### 6.2 `tools/list`
 
 - An agent-supplied `cursor` gets `-32602` in v0.1 (D-6).
 - The gateway fetches **all** upstream pages (cap: 50 pages, 1,000 tools) and drops tools whose names fail M-9. It returns only the tools allowed for the principal, in a single page without `nextCursor` and without caching fields.
+- The list is fetched fresh for every request. If the upstream is down, the answer is `-32603`: a stale or partial list is never served.
 - Tool definitions are relayed unchanged in v0.1. Pinning and full-definition hashing arrive in Phase 3.
 - The gateway does **not** validate arguments against `inputSchema` in v0.1, because enforcement is done by policy (A-rules). When schema validation is added in v0.2, it must follow the spec: no automatic dereferencing of network `$ref`, and bounded composition keywords.
 
@@ -235,7 +243,7 @@ These items were documented but unverified at Phase 0. **Phase 1A verified them 
 |---|---|---|
 | U-6 | The dispatcher coerces request ids (`7`/`"7"`/`"07"`/`" 7 "`/Arabic-Indic digit collapse to one; bool id unmatched) | Strict M-4 id correlation in the gateway (CN-2); never rely on SDK coercion |
 | U-7 | The client stdio transport has **no frame-size limit** (64 MiB accepted; ~384 MB peak) and **crashes on non-UTF-8 upstream bytes**, hanging the call | The bounded strict-UTF-8 upstream transport (F-8) caps and strict-decodes every upstream frame, turning a bad frame into FC-10 |
-| U-8 | If `discover()` is skipped, the session sends requests with **no `_meta`**; `call_tool` emits an implicit extra `tools/list` to refresh its output-schema cache | Always `discover()` before any request; pre-list tools so the implicit refresh does not appear as surprise upstream traffic |
+| U-8 | If `discover()` is skipped, the session sends requests with **no `_meta`**; `call_tool` emits an implicit extra `tools/list` to refresh its output-schema cache | Always `discover()` before any request. `call_tool()` is never used: requests go through `send_request()` with a raw result adapter, so the implicit `tools/list` cannot occur. |
 
 ---
 

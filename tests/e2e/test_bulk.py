@@ -56,6 +56,39 @@ def test_variants_of_a_duplicate_name_attack_fail_on_the_lenient_relay(tmp_path)
         assert by_generator[generator] == {"FAIL"}, generator
 
 
+def test_every_fuzz_window_is_followed_by_its_own_barrier():
+    """Regression (AC-10 run): a fuzz window borrowed its seed case's first frame spec, and a
+    CN-01 seed (sync = "none") left windows unseparated. Every fuzz frame must be fenced."""
+    from permitcheck.case.resolve import resolve
+
+    windows = fuzz_windows(list(SUITE.cases.values()), "seed", 400)
+    assert {w.case.id for w in windows} >= {"CN-01", "CN-02"}, "cancellation seeds are part of the corpus"
+    resolved = resolve(windows[:60], SUITE.target("reference-gateway"), seed="seed", effects_abs="/e", unit_id="B", intent=SUITE.policies["P0"].tools)
+    kinds = [step["kind"] for step in resolved["steps"]]
+    assert kinds == ["sentinel"] + ["frame", "sentinel"] * 60
+    assert all(f["delay_ms"] == 0 for f in resolved["frames"])
+
+
+def test_a_missed_barrier_stops_the_batch_and_its_windows_are_confirmed_alone(tmp_path):
+    """Defence in depth: if a barrier is not answered in time, windows could overlap, so the batch stops."""
+    from permitcheck.case.resolve import META, Window
+    from permitcheck.runner.bulk import run_windows
+
+    slow = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow_echo","arguments":{"text":"s","delay_ms":3500},"_meta":%s}}\n' % META).encode()
+    fast = ('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"f"},"_meta":%s}}\n' % META).encode()
+    seed_case = SUITE.cases["DD-01c"]
+    windows = [Window(seed_case, f"W#{i}", variant={"generator": "test", "index": i}, frames=(frame,), fuzz=True) for i, frame in enumerate((slow, fast, fast))]
+    rows, stats = run_windows(SUITE, SUITE.target("reference-gateway"), windows, tmp_path, RunConfig(seed="barrier"), batch_max=3)
+    assert stats["reruns"] == 3, "the batch did not pass, so every window was confirmed alone"
+    assert {r["batch_verdict"] for r in rows} == {"INCONCLUSIVE"}
+    lifecycle = next(tmp_path.rglob("BATCH-00000/lifecycle.json"))
+    import json
+
+    assert "could no longer be kept apart" in json.loads(lifecycle.read_text())["driver"]["aborted"]
+    # Alone, the slow window's own barrier also misses its deadline, which is reported, never hidden.
+    assert [r["verdict"] for r in rows][1:] == ["PASS", "PASS"]
+
+
 def test_no_process_accumulates_across_batches(tmp_path):
     import json
 

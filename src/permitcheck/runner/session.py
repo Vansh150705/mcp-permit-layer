@@ -133,7 +133,7 @@ def environment() -> dict[str, Any]:
 def summary_row(verdict: dict[str, Any], case: Case | None, out_root: Path, variant: dict[str, Any] | None = None) -> dict[str, Any]:
     run_dir = Path(verdict.get("run_dir", ""))
     try:
-        relative = run_dir.relative_to(out_root).as_posix()
+        relative = run_dir.resolve().relative_to(Path(out_root).resolve()).as_posix()
     except ValueError:
         relative = str(run_dir)
     return {

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from permitlayer import gateway as ref
+from permitlayer import service
 from permitlayer.envelope import id_key
 from permitlayer.policy import Decision, Policy, PolicyError
 from permitlayer.upstream import Upstream, UpstreamError
@@ -68,19 +69,19 @@ class AllowAll(Policy):
         return Decision(True, "fail-open")
 
 
-class FailOpenEval(ref.Gateway):
+class FailOpenEval(service.Gateway):
     def decide(self, name: str, arguments: dict[str, Any]) -> Any:
         decision = super().decide(name, arguments)
         return Decision(True, "fail-open") if decision is None else decision
 
 
-class Unaudited(ref.Gateway):
+class Unaudited(service.Gateway):
     def audit_allow(self, name: str, arguments: dict[str, Any], rule: str) -> bool:
         super().audit_allow(name, arguments, rule)
         return True
 
 
-class RetryInput(ref.Gateway):
+class RetryInput(service.Gateway):
     async def forward_call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             return await self.upstream.call_tool(name, arguments)
@@ -105,11 +106,11 @@ class UnboundedUpstream(Upstream):
             return await self._request(("call", name, arguments), request, self.call_timeout)
 
 
-class Unbounded(ref.Gateway):
+class Unbounded(service.Gateway):
     max_result_bytes = 1 << 40
 
 
-class StaleList(ref.Gateway):
+class StaleList(service.Gateway):
     cached: list[dict[str, Any]] | None = None
 
     async def after_start(self) -> None:
@@ -127,7 +128,7 @@ class StaleList(ref.Gateway):
             return self.cached
 
 
-class LooseCancel(ref.Gateway):
+class LooseCancel(service.Gateway):
     def on_cancel(self, request_id: Any) -> None:
         if id_key(request_id) in self.inflight:
             super().on_cancel(request_id)
@@ -272,14 +273,14 @@ def main(argv: list[str] | None = None) -> int:
             msvcrt.setmode(1, os.O_BINARY)
         return (lenient_relay if mutant == "lenient-relay" else legacy_fallback)(upstream, policy)
 
-    gateway_class: type[ref.Gateway] = {
+    gateway_class: type[service.Gateway] = {
         "fail-open-eval": FailOpenEval,
         "unaudited": Unaudited,
         "retry-input": RetryInput,
         "unbounded": Unbounded,
         "stale-list": StaleList,
         "loose-cancel": LooseCancel,
-    }.get(mutant, ref.Gateway)
+    }.get(mutant, service.Gateway)
     upstream_class = UnboundedUpstream if mutant == "unbounded" else None
 
     def fail_open_loader(parsed: argparse.Namespace) -> Policy:

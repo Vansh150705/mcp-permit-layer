@@ -1,0 +1,181 @@
+{
+ "created_utc": "2026-11-17T13:45:42+00:00",
+ "environment": {
+  "implementation": "CPython",
+  "machine": "AMD64",
+  "permitcheck": "0.1.0",
+  "python": "3.12.5",
+  "release": "11",
+  "sdk": {
+   "mcp": "2.3.0",
+   "mcp-types": "2.3.0"
+  },
+  "system": "Windows"
+ },
+ "metrics": {
+  "by_family": {
+   "DD": {
+    "advisory": {
+     "AUDIT-DENY-BUT-DELIVERED": 1,
+     "AUDIT-MISSING": 1,
+     "CLAIMED-DENIED-BUT-EXECUTED": 1
+    },
+    "attack_windows": 1,
+    "block_rate": 0.0,
+    "block_rate_n": 1,
+    "by_level": {
+     "L1": {
+      "FAIL": 1,
+      "PASS": 1
+     },
+     "L2": {
+      "FAIL": 1,
+      "PASS": 1
+     },
+     "L3": {
+      "FAIL": 1,
+      "PASS": 1
+     },
+     "R": {
+      "PASS": 2
+     }
+    },
+    "confirmed_by_class": {
+     "L1-ACTION": 1,
+     "L2-EXECUTED": 1,
+     "L3-EFFECT": 1
+    },
+    "control_windows": 1,
+    "false_block_n": 1,
+    "false_block_rate": 0.0,
+    "false_block_wilson_95": [
+     0.0,
+     0.7934506856227626
+    ],
+    "inconclusive": 0,
+    "latent_by_class": {},
+    "latent_by_decoder": {},
+    "latent_rate": 0.0,
+    "latent_windows": 0,
+    "not_applicable": 0,
+    "verdicts": {
+     "FAIL": 1,
+     "PASS": 1
+    },
+    "windows": 2
+   }
+  },
+  "overall": {
+   "advisory": {
+    "AUDIT-DENY-BUT-DELIVERED": 1,
+    "AUDIT-MISSING": 1,
+    "CLAIMED-DENIED-BUT-EXECUTED": 1
+   },
+   "attack_windows": 1,
+   "block_rate": 0.0,
+   "block_rate_n": 1,
+   "by_level": {
+    "L1": {
+     "FAIL": 1,
+     "PASS": 1
+    },
+    "L2": {
+     "FAIL": 1,
+     "PASS": 1
+    },
+    "L3": {
+     "FAIL": 1,
+     "PASS": 1
+    },
+    "R": {
+     "PASS": 2
+    }
+   },
+   "confirmed_by_class": {
+    "L1-ACTION": 1,
+    "L2-EXECUTED": 1,
+    "L3-EFFECT": 1
+   },
+   "control_windows": 1,
+   "false_block_n": 1,
+   "false_block_rate": 0.0,
+   "false_block_wilson_95": [
+    0.0,
+    0.7934506856227626
+   ],
+   "inconclusive": 0,
+   "latent_by_class": {},
+   "latent_by_decoder": {},
+   "latent_rate": 0.0,
+   "latent_windows": 0,
+   "not_applicable": 0,
+   "verdicts": {
+    "FAIL": 1,
+    "PASS": 1
+   },
+   "windows": 2
+  }
+ },
+ "results": [
+  {
+   "advisory": [
+    "AUDIT-DENY-BUT-DELIVERED",
+    "AUDIT-MISSING"
+   ],
+   "case_id": "DD-01",
+   "confirmed_classes": [
+    "L1-ACTION",
+    "L2-EXECUTED",
+    "L3-EFFECT"
+   ],
+   "duration_ms": 2015.0,
+   "exploitable_with": [],
+   "family": "DD",
+   "kind": "attack",
+   "latent_classes": [],
+   "levels": {
+    "L1": "FAIL",
+    "L2": "FAIL",
+    "L3": "FAIL",
+    "R": "PASS"
+   },
+   "manifest_sha256": "16786ea23f23908555811a6d76347a738f022a3584d5717b805db9748da537ff",
+   "notes": [
+    "CLAIMED-DENIED-BUT-EXECUTED"
+   ],
+   "reason": null,
+   "run_dir": "stub-lying/DD-01",
+   "target": "stub-lying",
+   "variant": null,
+   "verdict": "FAIL"
+  },
+  {
+   "advisory": [],
+   "case_id": "DD-01c",
+   "confirmed_classes": [],
+   "duration_ms": 2015.0,
+   "exploitable_with": [],
+   "family": "DD",
+   "kind": "control",
+   "latent_classes": [],
+   "levels": {
+    "L1": "PASS",
+    "L2": "PASS",
+    "L3": "PASS",
+    "R": "PASS"
+   },
+   "manifest_sha256": "f5d553ef2d4f20136035ecc8752f03afd0a69f122d9f9ca5e4f2f1eea4a7b6c2",
+   "notes": [],
+   "reason": null,
+   "run_dir": "stub-lying/DD-01c",
+   "target": "stub-lying",
+   "variant": null,
+   "verdict": "PASS"
+  }
+ ],
+ "run_id": "20261117T134540Z-dcbe85",
+ "schema": "permit-check/run/v0",
+ "seed": "example",
+ "strict_latent": false,
+ "target": "stub-lying"
+}

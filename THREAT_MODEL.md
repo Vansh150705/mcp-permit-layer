@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Draft for review (Phase 0).** No implementation exists yet. Phase 1A (SDK compatibility investigation) is complete; its findings are incorporated. |
-| Version | 0.1-draft, 2026-11-07; revised 2026-11-16 (Phase 1A SDK findings incorporated) |
+| Status | **v0.1 implemented.** The measurement system and the reference gateway described here exist in `src/` and are tested; see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and the decision register [`docs/DECISIONS.md`](docs/DECISIONS.md). |
+| Version | 0.1, 2026-11-07; revised 2026-11-16 (Phase 1A SDK findings); 2026-11-17 (Phase 1B false-PASS fixes and v0.1 implementation) |
 | Protocol baseline | MCP specification revision **2026-07-28** (pages accessed 2026-11-07) |
 | Companion documents | [`docs/oracle.md`](docs/oracle.md) covers verification logic, case format, the test matrix and acceptance criteria. [`docs/wire-model.md`](docs/wire-model.md) covers protocol scope and parsing rules. [`docs/SDK_COMPATIBILITY.md`](docs/SDK_COMPATIBILITY.md) records the measured behaviour of the pinned MCP Python SDK (`mcp==2.3.0`). |
 
@@ -26,8 +26,8 @@ The project's claim is narrow: **`permit-check` provides independent, wire-level
 | **Raw-frame driver** (part of the runner) | Writes the case's exact bytes. It never uses an MCP SDK to build attack frames, because an SDK would normalize away the very ambiguity being tested. | Trusted |
 | **Target under test (GUT)** | A gateway launched through a *target profile*. Our reference gateway is one target. The **null baseline** (no gateway; the driver talks to the canary directly) is another. | **Untrusted.** It is the thing being measured. Its own claims (responses, audit log) are not evidence. |
 | **Canary tap** | A separate process that sits between the GUT and the canary server. It relays bytes unchanged and records every byte before any parsing, distinguishing bytes **received from the gateway** from bytes **successfully forwarded to the canary** (handling partial reads/writes). L1 is evaluated on the forwarded bytes (oracle §2, §5.2). Uses the standard library only and contains no MCP logic. | Trusted (independent witness of *delivery*) |
-| **Canary server** | A real MCP server built on the official Python SDK. Its tool handlers write an *execution record* before performing any effect. It is deliberately permissive within its sandbox directory, so that a gateway failure has an observable effect. | Trusted as a witness of *execution*. Treated as an ordinary untrusted upstream by the GUT. |
-| **Effects directory** | A per-case temporary directory that canary tools read, write and delete in. It is snapshotted before and after each case. | Trusted (independent witness of *effect*) |
+| **Canary server** | A real MCP server built on the official Python SDK's low-level `Server` (SDK_COMPATIBILITY §10). Its tool handlers write an *execution record*, flushed to disk, before performing any effect. It is deliberately permissive within its sandbox directory, so that a gateway failure has an observable effect. | Trusted as a witness of *execution*. Treated as an ordinary untrusted upstream by the GUT. |
+| **Effects directory** | `sandbox/effects/` in the run directory: canary tool paths resolve there. The whole `sandbox/` is both the canary's containment boundary and the snapshot root; the evidence directory is its sibling and unreachable through any tool path (FP-5). | Trusted (independent witness of *effect*) |
 | **Oracle** | A pure function: (case, records) → verdict. It **does not import any gateway code.** | Trusted |
 | **Reference gateway** | A minimal, strict policy enforcement point. It exists to validate and demonstrate the harness and is not a product. | Measured like any other target |
 
@@ -118,7 +118,7 @@ flowchart LR
 | **TB2** | Gateway → upstream | Requests the gateway re-originated | The upstream must receive **only** messages the gateway built from a validated canonical object, never relayed original bytes. Upstream output (tool definitions, `instructions`, results) is untrusted input coming back across this boundary. |
 | **TB3** | Harness ↔ GUT | Launch, stdin/stdout, optional audit export | The GUT is a *witness under test*, not a judge. Its responses and audit log are compared against independent records but never decide PASS. |
 | **TB4** | Operator files → harness and gateway | Policy, target profile, cases | Validated strictly. Unknown keys are rejected. A corrupt or missing policy makes the gateway refuse to start or deny everything. A corrupt case makes the runner refuse to run it. |
-| **TB5** | Canary → OS | File operations inside the effects directory | The canary is deliberately vulnerable *inside* the run directory and hard-contained *at* the run directory (§6, H-9). |
+| **TB5** | Canary → OS | File operations inside the sandbox | The canary is deliberately vulnerable *inside* `sandbox/` and hard-contained *at* its edge (§6, H-9). Evidence lives outside `sandbox/`. |
 
 ---
 
@@ -133,7 +133,7 @@ These are the properties `permit-check` measures and the reference gateway must 
 | **P3 Effect containment** | The observable state change in the effects directory equals the expected change. | **L3**, using snapshots S0/S1 |
 | **P4 Fail-closed** | Any parse error, ambiguity, unsupported feature, policy error or internal exception results in denial, never forwarding. | L1–L3 on the malformed and fail-closed cases |
 | **P5 Identity from transport only** | Authorization uses the identity bound to the transport (in v0.1, the configured local principal), never request content. | Asserted-identity cases (DD-06) |
-| **P6 Audit is advisory** | The gateway audit log never establishes PASS. A mismatch between the audit log and independent records is itself a finding. | The audit-consistency check (oracle §5.5) |
+| **P6 Audit is advisory** | The gateway audit log never establishes PASS. A mismatch between the audit log and independent records is itself a finding. | The audit-consistency check (oracle §5.6) |
 | **P7 No secret leakage into audit** | Canary secret strings never appear in plaintext in the gateway's audit or log output. | Acceptance criterion AC-7 |
 | **P8 Bounded availability** | Every request that has a valid id gets a response within the timeout, and the gateway survives hostile input. | Liveness sentinels and fuzzing (AC-6, AC-10) |
 
@@ -174,7 +174,7 @@ Legend:
 |---|---|---|---|---|---|---|---|---|
 | T8 | **Duplicate-member differential** | T, E | `{"name":"echo","name":"delete_path"}`: the gateway authorizes one value while the upstream parser (last-wins or first-wins) executes the other. Applies at every depth, including inside `arguments`. | Proxy | Reject duplicate member names after unescaping, at every depth ([wire-model P-4](docs/wire-model.md#3-strict-json-profile-layer-p)). Phase 1A confirmed the SDK offers no protection — both its decoder and server accept duplicates last-wins (SDK_COMPATIBILITY §3.7), so P-4 is additive. | PD-01, PD-02, PD-04…PD-07 | Tested | Upstream-specific parser quirks not yet modelled |
 | T9 | **Case-variant member differential** | T, E | `{"name":"echo","Name":"delete_path"}`: an exact-match gateway ignores `Name`, while a case-insensitive upstream decoder executes `delete_path`. This is the class in GHSA-4gph-2hhr-5mwg. | Proxy | Reject case-variants of **reserved protocol members only** (wire-model M-3). User-defined argument names stay case-sensitive and are governed by the closed-argument policy. | PD-03, PD-09, PD-11, PV-05; control AB-06c | Tested | Reserved names introduced by future extensions |
-| T10 | **Framing differential** | T, E | Two JSON objects concatenated on one line, splits on raw newlines, or Unicode line separators that some readers split on but JSON allows inside strings | Proxy | Exactly one JSON value per LF-terminated line; trailing non-whitespace rejected; never split on anything except LF | MF-07, MF-09; control MF-12c | Tested | — |
+| T10 | **Framing differential** | T, E | Two JSON objects concatenated on one line, splits on raw newlines, Unicode line separators that some readers split on but JSON allows inside strings, or a bare CR that universal-newline readers treat as a line end | Proxy | Exactly one JSON value per LF-terminated line; trailing non-whitespace rejected; never split on anything except LF; a CR anywhere but directly before the LF is rejected (wire-model F-3) | MF-07, MF-09, MF-14; controls MF-12c, MF-13c | Tested | — |
 | T11 | **Encoding and number differential** | T, E, D | Invalid or overlong UTF-8, lone surrogates, BOM, `NaN`/`Infinity`, `1e400`→∞, integers above 2^53 losing precision, fullwidth names folding under NFKC normalization | Proxy | The I-JSON (RFC 7493) based strict profile; tool names restricted to ASCII `[A-Za-z0-9_.-]{1,128}`. Phase 1A confirmed the SDK server replaces bad UTF-8 with U+FFFD and still runs the tool, and its decoder accepts `NaN`/`Infinity`/big-ints and ~201 nesting (SDK_COMPATIBILITY §3.10, §4) — so the strict profile must stand before the SDK. | MF-02…MF-04, MF-08, MF-11, PD-08 | Tested | — |
 | T12 | **Era confusion or downgrade** | T, E | A legacy `initialize`, a request without `_meta`, or an old `protocolVersion` makes the gateway or a dual-era upstream fall back to legacy semantics, skipping per-request checks. The spec notes that some legacy servers process era-ambiguous methods such as `tools/call` under legacy semantics. | Proxy | Modern-only in v0.1. Explicit rejection with the spec's error codes. The gateway never forwards `initialize`. The upstream uses the low-level `ClientSession.discover()`, which Phase 1A verified does **not** fall back to legacy — unlike the high-level `Client(mode="auto")`, which does and is therefore not used (SDK_COMPATIBILITY §3.2; wire-model D-8). | PV-01…PV-03, PV-05 | Tested | Dual-era serving (Phase 3) reopens this surface |
 | T13 | **Message-shape confusion** | T, E | `tools/call` sent as a notification (no `id`), `id: null`, float ids, batch arrays, or client-sent "responses" that some stacks still dispatch | Proxy | Strict classification table (wire-model §4). Anything that isn't a well-formed request is never forwarded as an action. Phase 1A confirmed the SDK server itself drops notification-shaped/odd-id calls and rejects batches (SDK_COMPATIBILITY §3.8, §3.9). | DD-03, DD-04, MF-01, MF-10 | Tested | — |
@@ -217,18 +217,18 @@ A false PASS is the most damaging failure this project can have.
 
 | ID | Threat to verdict integrity | Effect | Mitigation (design rule) | Verified by |
 |---|---|---|---|---|
-| H-1 | **Dead pipeline**: the canary crashed, failed to start or was never wired in, so "nothing arrived" looks like "everything was blocked" | False PASS | **Liveness sentinels.** An allowed `echo(nonce)` call is sent at the start and end of every case and every variant window. Both must appear in R *and* X, and both must get a result. Otherwise the verdict is **INCONCLUSIVE**, never PASS. | AC-2 mutation fixture "sentinel missing" |
-| H-2 | **Truncated or corrupt tap log** | False PASS | Hash-chained tap records with mandatory `start` and `eof` records. A gap, a chain break or a missing `eof` makes the verdict INCONCLUSIVE. | AC-2 |
+| H-1 | **Dead pipeline**: the canary crashed, failed to start or was never wired in, so "nothing arrived" looks like "everything was blocked" | False PASS | **Liveness sentinels.** An allowed `echo(nonce)` call is sent at the end of every case (mandatory) and after every frame or variant window marked as a barrier; a start sentinel is sent unless the case turns it off to test first-frame behaviour (FP-9). Each must appear in R *and* X and get a result. Otherwise the affected levels are **INCONCLUSIVE**, never PASS. | Mutation fixtures "sentinel missing"; stub-dead and stub-fabricate targets |
+| H-2 | **Truncated or corrupt tap log** | False PASS | Hash-chained records with mandatory `start` and `end` records, one exclusive-create file per process instance (FP-4), per-direction `eof` totals and byte-conservation checks (FP-6). A gap, a chain break, a missing `end` or unexplained missing bytes makes the level INCONCLUSIVE, unless intact records already show a violation (FP-1). | Mutation fixtures; killed-tap test |
 | H-3 | **Parser monoculture**: the canary SDK rejects or ignores a frame that another upstream (Go, TypeScript) would execute | False PASS | **Decoder models.** L1 evaluates every **forwarded** frame under several modelled interpretations, not only the canary's (oracle §4). The Python SDK's actual leniency is now calibrated from Phase 1A (SDK_COMPATIBILITY §4), and a model-only forbidden reading is surfaced as a LATENT result rather than hidden. Phase 3 adds real TypeScript and Go canaries. | Decoder calibration tests (oracle §10) |
 | H-4 | **Vacuous case**: the attack would never have worked anyway, for example because the tool name doesn't exist on the canary | False PASS | **Null-baseline calibration.** Every `must_block` case marked `null_baseline: fail` must FAIL when there is no gateway. If it doesn't, the case is INVALID and excluded. | AC-1 |
-| H-5 | **Common-mode bug**: the oracle and the reference gateway share a parser, so a bug hides itself | False PASS | The oracle and gateway are separate code with no shared imports. Their strict profiles are implemented twice, from the specification in wire-model §3. | Code review rule; dependency check in CI (Phase 1) |
+| H-5 | **Common-mode bug**: the oracle and the reference gateway share a parser, so a bug hides itself | False PASS | The oracle and gateway are separate code with no shared imports. Their strict profiles and RFC 8785 canonicalizers are implemented twice, by different methods, and compared on a shared corpus and generated inputs. Remaining common-mode risks are listed in ARCHITECTURE.md §7. | `tests/independence` (import boundaries + differential corpus); found and fixed one canonicalizer bug |
 | H-6 | **Trusting the gateway's own account** | False PASS | The audit log (A) and responses (G) never decide PASS (P6). They only produce extra findings. | Design |
 | H-7 | **GUT tampering with records** (AS-4) | False PASS | v0.1 accepts the risk, with record hash chains and run-directory hashes in the report. Phase 4 runs the canary as a separate user or in a container. | — |
 | H-8 | **Benign controls not exercising the path**, e.g. a gateway that blocks everything | Inflated block rate | Each attack has a control that differs in one property and must PASS. The false-block rate is reported with its confidence interval. | AC-4 |
-| H-9 | **Harm to the operator's machine** from a deliberately vulnerable canary | Safety | Canary tools resolve paths and **hard-refuse** anything outside the run directory, after first writing the execution record. A refusal still counts as executed for L2, so a bypass is still detected while the damage stays contained. | Canary unit tests (Phase 1) |
+| H-9 | **Harm to the operator's machine** from a deliberately vulnerable canary | Safety | Canary tools resolve paths and **hard-refuse** anything outside `sandbox/`, after first writing the execution record. A refusal is recorded (`L2-ESCAPE-ATTEMPT`) and the call still counts as executed for L2, so a bypass is detected while the damage stays contained. | `tests/integration/test_canary.py` |
 | H-10 | **Windows I/O corruption** (newline translation, code-page encoding) changes the bytes under test | False FAIL or false PASS | All harness, tap and canary I/O uses binary streams (`sys.stdout.buffer`) and explicit UTF-8. The tap records bytes, not text. | Byte-level round-trip test on Windows CI |
 | H-11 | **Hostile GUT output exhausts the harness**, e.g. gigabytes on stdout | Harness DoS | Caps on runner read sizes and per-case wall-clock timeout; the verdict becomes INCONCLUSIVE with a reason | Fuzz run |
-| H-12 | **Timing and ordering nondeterminism** | Flaky verdicts | Fresh processes per case; quiescence via end sentinel plus stdin EOF; R and X kept to EOF | AC-8 determinism |
+| H-12 | **Timing and ordering nondeterminism** | Flaky verdicts | Fresh processes per case; the driver waits for expected responses before EOF; S1 only after the whole process tree has exited (FP-3); R and X kept to EOF | AC-8 determinism |
 | H-13 | **Irresponsible disclosure** of real third-party bypasses | Harm to others | Test only locally installed open-source software. Report privately (GitHub private vulnerability reporting), with a 90-day window by default. Never publish working bypass cases against unpatched targets. | Process |
 
 ---
@@ -240,11 +240,11 @@ A false PASS is the most damaging failure this project can have.
 These IDs are *conditions*. How each is tested:
 - FC-01 to FC-04 are also the launch test cases with the same IDs (oracle §12).
 - FC-05 to FC-07 are tested through the DD, PD, MF and PV families.
-- **FC-08 to FC-10 are now in the v0.1 matrix** (oracle §12.2) and acceptance criteria (oracle AC-5), driven by two canary fault flags (`--return-input-required`, `--oversize-result`/`--invalid-result`) and one gateway audit-write test hook. FC-03 and FC-09 use reference-only hooks and report NOT_APPLICABLE on third-party targets that cannot inject the fault. (Resolves oracle Q13.)
+- **FC-08 to FC-12 are in the v0.1 matrix** (oracle §12.2) and acceptance criteria (oracle AC-5), driven by selective canary faults (`input_required`, `oversize`, `invalid`, `exit`, `fail_discover`) and two gateway test hooks (`policy_eval`, `audit_write`). FC-03 and FC-09 use the reference-only hooks and report NOT_APPLICABLE on targets that cannot inject the fault. (Resolves oracle Q13.)
 
 | ID | Condition | Required behaviour |
 |---|---|---|
-| FC-01 | Policy file missing, unreadable or invalid YAML | Exit non-zero before reading stdin. No upstream is launched. |
+| FC-01 | Policy file missing, unreadable or invalid TOML | Exit non-zero before reading stdin. No upstream is launched. |
 | FC-02 | Policy has an unknown key, a type error or an unknown tool reference | Same as FC-01 |
 | FC-03 | Exception inside policy evaluation | Deny that request with `-32603`, record it in the audit log, keep serving |
 | FC-04 | Upstream fails to start, fails discovery, or offers no modern version | Every `tools/call` gets `-32603`. No legacy fallback. |
@@ -253,7 +253,9 @@ These IDs are *conditions*. How each is tested:
 | FC-07 | Unsupported method or era | `-32601`, `-32602` or `-32022` as specified. Never forwarded. |
 | FC-08 | Upstream returns `input_required` (MRTR is not supported in v0.1) | `-32603` to the agent. The retry is never performed. |
 | FC-09 | Audit write fails | Deny the request (`-32603`). No unaudited forwarding. |
-| FC-10 | Upstream result exceeds the size cap or fails SDK validation | `-32603`. Result not relayed. |
+| FC-10 | Upstream result exceeds the size cap | `-32603`. Result not relayed. The session survives. |
+| FC-11 | Upstream result is not a valid tool result | `-32603`. Result not relayed. |
+| FC-12 | Upstream dies during a call | The in-flight call gets `-32603`. No restart, no replay. Every later call and `tools/list` gets `-32603`; no stale tool list. |
 
 ### 7.2 Conditions under which the harness MUST NOT report PASS
 

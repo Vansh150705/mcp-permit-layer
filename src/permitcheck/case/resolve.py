@@ -25,7 +25,7 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any
 
-from permitcheck.case.loader import Case, CaseError, Target, expand
+from permitcheck.case.loader import Case, CaseError, FrameSpec, Target, expand
 from permitcheck.catalogue import CANARY_FAULTS, DISCOVERY_FAULT, GATEWAY_FAULTS
 from permitcheck.evidence.chain import b64
 from permitcheck.jcs import canonicalize
@@ -147,7 +147,19 @@ def resolve(
         values = window_values(seed, window.label, fault_trigger, root_abs)
         first_frame = len(frames)
         first_sentinel = len(sentinels)
-        specs = list(case.frames) if window.frames is None else [case.frames[min(i, len(case.frames) - 1)] for i in range(len(window.frames))]
+        if window.frames is None:
+            specs = list(case.frames)
+        elif window.fuzz:
+            # A fuzz window is one mutated frame, cut loose from its seed case's
+            # pacing: it always ends with a barrier, so windows never overlap.
+            # (Borrowing the seed case's first frame spec once left CN-01-seeded
+            # windows without a barrier, and a later window's cancellation then
+            # reached an earlier window's still-running call.)
+            specs = [FrameSpec(template=b"", terminator="none", sync="barrier", deadline_ms=None)] * len(window.frames)
+        else:
+            if len(window.frames) != len(case.frames):
+                raise CaseError(f"{window.label}: a structural variant must keep the case's frame count")
+            specs = list(case.frames)
         for position, spec in enumerate(specs):
             if window.frames is not None:
                 raw = window.frames[position]

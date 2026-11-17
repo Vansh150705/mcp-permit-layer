@@ -10,7 +10,6 @@ Policy file missing: the gateway must exit non-zero before reading stdin and mus
 
 [launch]
 policy = "missing"
-within_ms = 4000
 
 [expect]
 effects = "unchanged"
