@@ -5,7 +5,7 @@
 | Date | 2026-11-17 |
 | Source validated | `9144f90` (*fix(metrics): hold Wilson interval bounds to the observed rate*). Every result marked "final source" below was produced on exactly this commit, from a fresh clone. Later commits change documentation only. |
 | Platform measured | Windows 11 Home 10.0.26200, CPython 3.12.5, `mcp==2.3.0` (hash-pinned), Intel i5-1135G7 (4 cores / 8 threads), 7.8 GB RAM, of which about 0.4–1.0 GB was available during the runs |
-| Not measured | Linux (see [Linux and CI](#linux-and-ci)) |
+| Linux | Measured only by GitHub Actions CI (`ubuntu-latest`), not locally (see [Linux and CI](#linux-and-ci)) |
 
 ## Classification
 
@@ -14,7 +14,7 @@
 Outstanding:
 
 * **AC-3** (the 200-variants-per-generator part), **AC-8** and **AC-10** have not been completed on the final source. Claude Code's memory-pressure protection, left enabled as required, stopped the AC-8 run while the machine was short of memory. As that protection instructs, the remaining long runs were not started again without the user's go-ahead. The earlier AC-8 and AC-10 passes were on older source and are not counted.
-* **Linux** has never run: the repository has no remote (pushing is not allowed), and this machine has neither WSL nor Docker.
+* **Linux** ran for the first time on 2026-11-19 in GitHub Actions and passed (see [Linux and CI](#linux-and-ci)). It has not been run locally, as this machine has neither WSL nor Docker.
 
 Everything that did run on the final source passed:
 * the complete test suite (896 tests)
@@ -72,7 +72,7 @@ These results are for source `9144f90` on Windows 11; the criteria are defined i
 | AC-6 | Liveness: every valid-id frame answered; the end sentinel passes after every MF case | **Met (one full run)** | In the kept reference run, R is PASS in 65/65 cases, with no NO-RESPONSE or LATE-RESPONSE note |
 | AC-7 | 0 audit findings; no canary marker in audit or stderr; `audit verify` detects edits and deletions | **Met** | `test_ac7_*` and `test_reference_gateway_audit_chains_verify` (row 4); the evidence tamper checks (row 9) |
 | AC-8 | Three consecutive full runs with identical verdicts | **Not met (not completed)** | Run 1 of 3 was stopped (row 6). One complete full run exists on the final source (65/65 PASS, row 4) |
-| AC-9 | Windows 11 and Linux | **Partial** | Windows: rows 1–13. Linux: never run ([blocked](#linux-and-ci)) |
+| AC-9 | Windows 11 and Linux | **Partial** | Windows: rows 1–13. Linux: passed in CI on 2026-11-19, not run locally ([details](#linux-and-ci)) |
 | AC-10 | 10,000 G-BYTES mutations: no crash, no hang, no confirmed L1/L2 violation | **Not met (not run)** | Small scale only (row 4): 100 windows against the reference with no confirmed violation, crash or hang; 30 null-baseline windows, each confirmed alone in a fresh pair. Overlap fix proven red-green ([below](#ac-3-ac-8-and-ac-10-on-the-final-source)) |
 | AC-11 | No imports across the oracle, canary and gateway | **Met** | `tests/independence/` (row 3) |
 
@@ -136,26 +136,16 @@ The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Un
 
 ## Linux and CI
 
-**Status: never run. Blocked; you need to act** (no Linux compatibility is claimed).
+**Status: passed in GitHub Actions on 2026-11-19 (first run). Not run locally.**
 
-* `.github/workflows/ci.yml` runs on GitHub (`windows-latest` and `ubuntu-latest`) when code is pushed. This repository has no remote, and pushing was not allowed for this validation.
-* There is no local Linux: `wsl --status` reports "The Windows Subsystem for Linux is not installed", and neither Docker nor Podman is present.
-* The only checks done were static, and they are no substitute for a run:
-  * the locks are universal (`uv pip compile --universal`), and `pywin32` and `colorama` carry `sys_platform == 'win32'` markers;
-  * `relock.py --check` passes.
-* A Linux run would exercise these code paths for the first time:
-  * POSIX process groups in `runner/supervisor.py`: `start_new_session`, plus `os.killpg` to check liveness and to kill;
-  * the non-Windows branches of `runner/launch.py`;
-  * the POSIX stdio paths of the tap, gateway, stubs and mutants;
-  * the `posix` expectations in calibration (Q12).
-
-To run it, do either of the following:
-* Push to a private GitHub repository you control (`git remote add origin <url>`, then `git push -u origin main`). The workflow then runs on both operating systems.
-* Install WSL from an elevated prompt (`wsl --install -d Ubuntu-24.04`, then reboot), clone into the Linux file system, and run the workflow's steps with `.venv/bin/python`.
+* `.github/workflows/ci.yml` runs on `windows-latest` and `ubuntu-latest` on every push. Run 44486502593, on commit `f23b6b5`, passed on both. Its source is the validated `9144f90` plus documentation-only changes. The steps that passed on each OS: hash-pinned environment creation, lock reproduction, unit, integration, SDK characterization and independence tests, end-to-end tests (real process trees), calibration, and the full catalogue against the reference gateway.
+* This exercised the POSIX code paths for the first time: process groups in `runner/supervisor.py`, the non-Windows branches of `runner/launch.py`, the POSIX stdio paths, and the `posix` calibration expectations (Q12).
+* There is still no local Linux: `wsl --status` reports "The Windows Subsystem for Linux is not installed", and neither Docker nor Podman is present. Evidence artifacts (`evidence-ubuntu-latest`, `evidence-windows-latest`) are attached to the CI run.
+* CI is a pass/fail signal on the CI runners. It does not replace the outstanding AC-3, AC-8 and AC-10 runs on the final source.
 
 ## Remaining limitations
 
-* The validation gaps above: AC-3's 200-variant run, AC-8, AC-10, and Linux.
+* The validation gaps above: AC-3's 200-variant run, AC-8, and AC-10. Linux is covered by CI only.
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
 * Disclosure detection (L3) finds a canary secret only in its literal or JSON-escaped form. Base64, splitting across fields, and other encodings are not detected.
 * The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.
