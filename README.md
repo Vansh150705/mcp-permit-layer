@@ -105,7 +105,7 @@ verdict document.
 | `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
 | `permit-check calibrate [--case ID]... [--family FAM]...` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
-| `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval), or JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)) |
+| `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif\|html] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval); JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)); or one self-contained HTML page to hand to people |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
 
 Exit status: `0` all PASS · `1` a FAIL or FALSE_BLOCK (or an INVALID case for
@@ -145,9 +145,14 @@ finished run for CI tools:
   findings and false blocks are errors; latent findings and INCONCLUSIVE are
   warnings.
 
+For people rather than pipelines, `--format html` writes one page with the
+verdicts, the metrics and the evidence behind every result that is not a PASS.
+It loads nothing from elsewhere, so it can be attached to an e-mail or opened
+offline.
+
 Use `--output FILE` rather than a shell redirect: it always writes UTF-8
-(PowerShell 5.1's `>` writes UTF-16, which CI tools reject). Both formats
-carry the residual-risk statement.
+(PowerShell 5.1's `>` writes UTF-16, which CI tools reject). Every format
+carries the residual-risk statement.
 
 ```yaml
 # GitHub Actions: the job needs `permissions: security-events: write`.

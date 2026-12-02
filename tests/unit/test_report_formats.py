@@ -172,6 +172,43 @@ def test_sarif_fingerprints_tell_windows_apart_and_stay_stable_between_reports()
     assert first[0] != first[1]
 
 
+# --- HTML ---------------------------------------------------------------------------------
+
+
+def test_html_report_is_one_self_contained_page(tmp_path, capsys):
+    """It must open from an e-mail attachment or an air-gapped machine: nothing is fetched."""
+    root = _summarised_run(tmp_path)
+    assert main(["report", str(root), "--format", "html"]) == 0
+    page = capsys.readouterr().out
+    assert page.lstrip().lower().startswith("<!doctype html>")
+    for fetched in ("<script", "<link", "src=", "@import", "url("):
+        assert fetched not in page.lower(), f"the page loads something: {fetched}"
+
+
+def test_html_report_shows_verdicts_metrics_and_the_evidence_behind_each_failure(tmp_path, capsys):
+    root = _summarised_run(tmp_path)
+    assert main(["report", str(root), "--format", "html"]) == 0
+    page = capsys.readouterr().out
+    for text in ("DD-01", "DD-01c", "FAIL", "PASS"):
+        assert text in page
+    assert "effects/allowed/notes.txt was deleted" in page, "the L3 finding's own words"
+    assert "AUDIT-DENY-BUT-DELIVERED" in page and "never decides a verdict" in page
+    assert "16786ea23f23908555811a6d76347a738f022a3584d5717b805db9748da537ff" in page, "manifest digest, for anchoring"
+    # 0 false blocks in 1 control: the Wilson 95% upper bound is z^2 / (1 + z^2) = 79.3 %.
+    assert "79.3%" in page
+    assert RESIDUAL_RISK_SENTENCE in page
+
+
+def test_html_report_escapes_text_that_came_from_the_target():
+    """Reasons and finding details derive from bytes a hostile target controls."""
+    hostile = '<img src=x onerror="alert(1)">'
+    rows = [_row("DD-01", "INCONCLUSIVE", reason=hostile)]
+    details = {"gw/DD-01": {"levels": {"L1": {"verdict": "FAIL", "findings": [{"status": "CONFIRMED", "class": "L1-ACTION", "detail": hostile}], "incomplete": [hostile]}}}}
+    page = render.run_html(_summary(rows), details)
+    assert "<img" not in page
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
+
+
 # --- --output ---------------------------------------------------------------------------
 
 

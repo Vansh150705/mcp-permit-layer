@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -13,6 +14,7 @@ from typing import Any
 from permitcheck import __version__
 from permitcheck.oracle.evaluate import RESIDUAL_RISK
 from permitcheck.report.findings import describe
+from permitcheck.report.metrics import compute_metrics
 
 LEVELS = ("L1", "L2", "L3", "R")
 TOOL_URI = "https://github.com/Vansh150705/mcp-permit-layer"
@@ -424,3 +426,150 @@ def run_sarif(summary: Mapping[str, Any], details: Details | None = None) -> dic
         },
     }
     return {"$schema": SARIF_SCHEMA, "version": "2.1.0", "runs": [run]}
+
+
+# --- HTML -------------------------------------------------------------------------------
+
+_VERDICT_ORDER = ("FAIL", "FALSE_BLOCK", "INCONCLUSIVE", "LATENT", "NOT_APPLICABLE", "PASS")
+
+# Inline only: the page must open from an attachment or an offline machine, so it fetches nothing.
+_HTML_STYLE = """
+:root{--bg:#fff;--fg:#1d2228;--muted:#5b6570;--line:#dde2e8;--panel:#f5f7f9;--fail:#b3261e;--fail-bg:#fdecea;
+--pass:#1e6b3a;--pass-bg:#e7f4ec;--warn:#8a5300;--warn-bg:#fdf3e1;--info:#3d4a5c;--info-bg:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#14171b;--fg:#e6e9ed;--muted:#9aa4ae;--line:#2b3138;--panel:#1b1f24;
+--fail:#ff8a80;--fail-bg:#3a1d1b;--pass:#7fd49b;--pass-bg:#16301f;--warn:#f6c26b;--warn-bg:#352a14;--info:#b7c2cf;--info-bg:#222831}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.15rem;margin:32px 0 12px}
+.muted{color:var(--muted)}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em;word-break:break-all}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.card .n{font-size:1.5rem;font-weight:600}.card .k{color:var(--muted);font-size:.85rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.v{display:inline-block;padding:1px 8px;border-radius:999px;font-size:.8rem;font-weight:600;white-space:nowrap}
+.v-FAIL,.v-FALSE_BLOCK{color:var(--fail);background:var(--fail-bg)}.v-PASS{color:var(--pass);background:var(--pass-bg)}
+.v-LATENT,.v-INCONCLUSIVE{color:var(--warn);background:var(--warn-bg)}.v-NOT_APPLICABLE,.v-other{color:var(--info);background:var(--info-bg)}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 14px;margin:10px 0;background:var(--panel)}
+summary{cursor:pointer;font-weight:600}ul{padding-left:18px;margin:8px 0}li{margin:4px 0}
+.risk{border-left:4px solid var(--warn);padding:8px 14px;background:var(--warn-bg);border-radius:4px}
+footer{margin-top:40px;color:var(--muted);font-size:.85rem}
+"""
+
+
+def _h(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _badge(verdict: Any) -> str:
+    text = str(verdict)
+    css = text if text in _VERDICT_ORDER else "other"
+    return f'<span class="v v-{css}">{_h(text)}</span>'
+
+
+def _cards(overall: Mapping[str, Any]) -> list[str]:
+    cards = [("windows", str(overall.get("windows", 0)))]
+    verdicts = overall.get("verdicts") or {}
+    cards += [(verdict, str(verdicts[verdict])) for verdict in _VERDICT_ORDER if verdict in verdicts]
+    cards.append((f"block rate over attack windows (n={overall.get('block_rate_n', 0)})", _pct(overall.get("block_rate"))))
+    interval = overall.get("false_block_wilson_95")
+    if interval:
+        label = f"false-block rate (n={overall.get('false_block_n')}), Wilson 95%: {_pct(interval[0])} to {_pct(interval[1])}"
+        cards.append((label, _pct(overall.get("false_block_rate"))))
+    if overall.get("latent_windows"):
+        cards.append(("latent windows (counted as blocked)", str(overall["latent_windows"])))
+    return ['<div class="card"><div class="n">' + _h(value) + '</div><div class="k">' + _h(key) + "</div></div>" for key, value in cards]
+
+
+def _window_details(row: Mapping[str, Any], doc: Any) -> str:
+    verdict = str(row["verdict"])
+    opened = " open" if verdict in ("FAIL", "FALSE_BLOCK", "INCONCLUSIVE") else ""
+    parts = [f"<details{opened}><summary>{_h(_window_label(row))} on {_h(row.get('target'))}: {_badge(verdict)}</summary>"]
+    if row.get("reason"):
+        parts.append(f"<p>{_h(row['reason'])}</p>")
+    items = []
+    for level, status, cls, detail in _findings(doc):
+        items.append(f"<li><b>{_h(level)}</b> {_h(status)} <code>{_h(cls)}</code> ({_h(describe(cls)[0])}): {_h(detail)}</li>")
+    if not items:  # no verdict document: the classes are all there is
+        items += [f"<li><code>{_h(cls)}</code> ({_h(describe(cls)[0])}), confirmed</li>" for cls in row.get("confirmed_classes", [])]
+        items += [f"<li><code>{_h(cls)}</code> ({_h(describe(cls)[0])}), latent</li>" for cls in row.get("latent_classes", [])]
+    items += [f"<li>evidence incomplete at {_h(item)}</li>" for item in _incomplete(doc)]
+    if items:
+        parts.append("<ul>" + "".join(items) + "</ul>")
+    if row.get("exploitable_with"):
+        parts.append(f"<p>Latent: seen only under the decoder model(s) {_h(', '.join(row['exploitable_with']))}.</p>")
+    claims = []
+    for key in ("advisory", "notes"):
+        entries = doc.get(key) if isinstance(doc, Mapping) else None
+        if isinstance(entries, list) and entries:
+            claims += [f"<li><code>{_h(e.get('class'))}</code>: {_h(e.get('detail'))}</li>" for e in entries if isinstance(e, Mapping)]
+        else:
+            claims += [f"<li><code>{_h(cls)}</code></li>" for cls in row.get(key) or []]
+    if claims:
+        parts.append(
+            "<p>The target's own audit log and replies, compared with the evidence "
+            "(advisory: this never decides a verdict):</p><ul>" + "".join(claims) + "</ul>"
+        )
+    parts.append(f'<p class="muted">Evidence: <code>{_h(row.get("run_dir"))}</code>')
+    if row.get("manifest_sha256"):
+        parts.append(f"<br>Manifest SHA-256: <code>{_h(row['manifest_sha256'])}</code>")
+    parts.append("</p></details>")
+    return "".join(parts)
+
+
+def run_html(summary: Mapping[str, Any], details: Details | None = None) -> str:
+    """One self-contained HTML page: verdicts, metrics, the evidence behind every
+    non-PASS window, and the residual-risk statement. It loads nothing from
+    elsewhere, and every value is escaped, because evidence text derives from bytes
+    the target controls."""
+    details = details or {}
+    rows = list(summary.get("results", []))
+    env = summary.get("environment") or {}
+    overall = (summary.get("metrics") or compute_metrics(rows))["overall"]
+    targets = sorted({str(row.get("target")) for row in rows}) or [str(summary.get("target"))]
+    facts = [
+        f"target: {', '.join(targets)}",
+        f"run: {summary.get('run_id')}",
+        f"seed: {summary.get('seed')}",
+    ]
+    if summary.get("created_utc"):
+        facts.append(f"created: {summary['created_utc']}")
+    if env.get("system"):
+        facts.append(f"platform: {env.get('system')} {env.get('release')}, Python {env.get('python')}, mcp SDK {(env.get('sdk') or {}).get('mcp')}")
+    facts.append("latent mode: strict (LATENT counts as FAIL)" if summary.get("strict_latent") else "latent mode: default (LATENT reported separately)")
+
+    table = []
+    for row in rows:
+        levels = row.get("levels") or {}
+        found = [*row.get("confirmed_classes", []), *(f"{cls} (latent)" for cls in row.get("latent_classes", []))]
+        table.append(
+            "<tr>"
+            f"<td><code>{_h(_window_label(row))}</code></td><td>{_h(row.get('kind'))}</td><td>{_badge(row['verdict'])}</td>"
+            + "".join(f"<td>{_h(levels.get(level, '-'))}</td>" for level in LEVELS)
+            + f"<td>{_h(', '.join(found))}</td></tr>"
+        )
+    explained = [_window_details(row, details.get(str(row.get("run_dir")))) for row in rows if row["verdict"] != "PASS" or row.get("advisory")]
+    version = env.get("permitcheck") or __version__
+    page = [
+        "<!DOCTYPE html>",
+        '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>permit-check report {_h(summary.get('run_id'))}</title><style>{_HTML_STYLE}</style></head><body><main>",
+        "<header><h1>permit-check report</h1>",
+        "<p class=\"muted\">" + " &middot; ".join(_h(fact) for fact in facts) + "</p></header>",
+        '<section class="cards">' + "".join(_cards(overall)) + "</section>",
+        "<h2>Results</h2>",
+        '<div class="scroll"><table><thead><tr><th>Window</th><th>Kind</th><th>Verdict</th><th>L1</th><th>L2</th><th>L3</th><th>R</th><th>Findings</th></tr></thead>',
+        "<tbody>" + "".join(table) + "</tbody></table></div>",
+    ]
+    if explained:
+        page += ["<h2>Evidence behind each result that is not a PASS</h2>", *explained]
+    page += [
+        "<h2>What these results do and do not show</h2>",
+        f'<p class="risk">{_h(RESIDUAL_RISK)}</p>',
+        f"<footer>Generated by permit-check {_h(version)}. To re-derive every verdict from the stored evidence and check its "
+        "integrity, run <code>permit-check verify</code> on the run directory.</footer>",
+        "</main></body></html>",
+    ]
+    return "\n".join(page) + "\n"

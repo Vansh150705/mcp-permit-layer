@@ -197,7 +197,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             doc = json.loads((run_dir / "verdict.json").read_bytes())
             rows.append(summary_row({**doc, "run_dir": str(run_dir)}, None, root))
         summary = {"run_id": root.name, "seed": None, "environment": {}, "results": rows, "metrics": compute_metrics(rows)}
-    details = _verdict_documents(root, summary.get("results", [])) if args.format in ("junit", "sarif") else {}
+    details = _verdict_documents(root, summary.get("results", [])) if args.format in ("junit", "sarif", "html") else {}
     if args.format == "json":
         text = render.to_json(summary)
     elif args.format == "markdown":
@@ -206,6 +206,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         text = render.run_junit(summary, details)
     elif args.format == "sarif":
         text = render.to_json(render.run_sarif(summary, details))
+    elif args.format == "html":
+        text = render.run_html(summary, details)
     else:
         text = f"{render.run_text(summary)}\n\n{RESIDUAL_RISK}"
     if args.output:
@@ -322,9 +324,9 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("run_root", help="the directory given as --out, or runs/<run-id>")
     report.add_argument(
         "--format",
-        choices=("text", "json", "markdown", "junit", "sarif"),
+        choices=("text", "json", "markdown", "junit", "sarif", "html"),
         default="text",
-        help="text (default), json, markdown, junit (CI test results) or sarif (GitHub code scanning)",
+        help="text (default), json, markdown, junit (CI test results), sarif (GitHub code scanning) or html (one self-contained page)",
     )
     report.add_argument("--output", "-o", metavar="FILE", help="write the report to FILE as UTF-8 instead of standard output")
     report.set_defaults(func=cmd_report)
