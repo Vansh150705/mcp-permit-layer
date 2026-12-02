@@ -1,5 +1,10 @@
 # MCP PermitLayer
 
+[![CI](https://github.com/Vansh150705/mcp-permit-layer/actions/workflows/ci.yml/badge.svg)](https://github.com/Vansh150705/mcp-permit-layer/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
+
 **PermitCheck** (`permit-check`) is a black-box test harness that checks, from
 independent evidence, whether an MCP gateway actually enforces its policy.
 
@@ -163,6 +168,11 @@ expected, fixed before launch), `evidence/tap.*.jsonl` (R), `evidence/exec.*.jso
 Also: v0.1 is stdio only; the gateway runs as the same OS user as the harness
 (a hostile gateway could forge evidence, AS-4); the case-insensitive decoder
 models are models until a Go canary calibrates them (Phase 3).
+
+## Contributing and security
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vulnerabilities in PermitCheck
+privately as described in [`SECURITY.md`](SECURITY.md).
 
 ## Licence
 
