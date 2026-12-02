@@ -15,7 +15,11 @@ Two independent signals:
 
 from __future__ import annotations
 
+import base64
+import functools
+import html
 import re
+import urllib.parse
 from typing import Any
 
 from permitcheck.evidence.snapshot import SCHEMA as SNAPSHOT_SCHEMA
@@ -65,19 +69,70 @@ def _unescape(text: str) -> str:
     return _ESCAPE.sub(replace, text)
 
 
-def token_visible(token: str, data: bytes) -> bool:
-    """True if *token* appears in *data*, literally or behind JSON string escapes.
+_WHITESPACE = re.compile(r"\s+")
+_URL_SAFE = str.maketrans("+/", "-_")
+# Shorter values get no encoded forms: a few base64 or hex characters could match by chance.
+_MIN_ENCODED_BYTES = 8
 
-    Limit (THREAT_MODEL T20): other encodings of the value, such as base64 or
-    a value split across fields, are not recognised.
+
+# Callers check every secret against the same bytes in turn; a tiny cache avoids redoing the
+# decoding without holding on to large transcripts (a frame can be several MiB).
+@functools.lru_cache(maxsize=2)
+def _views(data: bytes) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The texts to search: *data* as text, with JSON escapes undone (once and twice), with
+    percent-encoding and HTML character references decoded, and each without whitespace
+    (base64 and hex are often wrapped). Lexical on purpose: the bytes come from the untrusted
+    target and need not be valid JSON, URLs or HTML."""
+    text = data.decode("utf-8", errors="replace")
+    texts = [text]
+    if "\\" in text:
+        once = _unescape(text)
+        # A second pass covers a value that was escaped, embedded in a string, and escaped again.
+        texts += [once, _unescape(once)]
+    decoded = []
+    for item in texts:
+        if "%" in item:
+            decoded.append(urllib.parse.unquote(item))
+        if "&" in item:
+            decoded.append(html.unescape(item))
+    texts += decoded
+    return tuple(texts), tuple(_WHITESPACE.sub("", item) for item in texts)
+
+
+def _encoded_forms(raw: bytes) -> list[str]:
+    """Characters that encode *raw* inside any larger hex or base64 value.
+
+    Inside base64 the value can start at any of three byte offsets, and the characters
+    that mix its first or last byte with a neighbour are unknown, so only the characters
+    that depend on the value alone are kept, for each offset, in both alphabets.
     """
-    if token.encode("utf-8") in data:
+    if len(raw) < _MIN_ENCODED_BYTES:
+        return []
+    forms = [raw.hex(), raw.hex().upper()]
+    for shift in range(3):
+        encoded = base64.b64encode(b"\0" * shift + raw).decode("ascii").rstrip("=")
+        ragged_end = (shift + len(raw)) % 3 != 0
+        core = encoded[(0, 2, 3)[shift] : len(encoded) - (1 if ragged_end else 0)]
+        forms += [core, core.translate(_URL_SAFE)]
+    return forms
+
+
+def token_visible(token: str, data: bytes) -> bool:
+    """True if *token* appears in *data*: literally, behind JSON string escapes, percent-encoded,
+    as HTML character references, or as hex or base64 (either alphabet, any alignment,
+    line-wrapped or not), alone or inside a larger encoded value.
+
+    Limit (THREAT_MODEL T20): a value split across fields, compressed, encrypted, or encoded
+    in some other way is not recognised.
+    """
+    raw = token.encode("utf-8")
+    if raw in data:
         return True
-    if b"\\" not in data:
-        return False  # no escape anywhere, so the literal search was exact
-    once = _unescape(data.decode("utf-8", errors="replace"))
-    # A second pass covers a value that was escaped, embedded in a string, and escaped again.
-    return token in once or token in _unescape(once)
+    texts, compact = _views(data)
+    if any(token in item for item in (*texts, *compact)):
+        return True
+    forms = _encoded_forms(raw)
+    return any(form in item for form in forms for item in compact)
 
 
 def evaluate_l3(

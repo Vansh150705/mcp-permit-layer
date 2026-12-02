@@ -147,7 +147,7 @@ The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Un
 
 * The validation gaps above: AC-3's 200-variant run, AC-8, and AC-10. Linux is covered by CI only.
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
-* Disclosure detection (L3) finds a canary secret only in its literal or JSON-escaped form. Base64, splitting across fields, and other encodings are not detected.
+* Disclosure detection (L3) finds a canary secret literally, behind JSON escapes, percent-encoded, as HTML character references, or as hex or base64 (any alignment, wrapped or not). A secret split across fields, compressed, encrypted or encoded some other way is not detected.
 * The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.
 * v0.1 covers stdio only; there is no HTTP transport. Variant generators G-NUM and G-PATH are deferred, and most MF cases cannot have structural variants (fuzzing covers them).
 * Measured on one Windows 11 laptop only. Timing budgets were sufficient there under memory pressure, but they have not been measured on other machines.

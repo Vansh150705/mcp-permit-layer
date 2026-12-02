@@ -5,6 +5,7 @@ docs/oracle.md §5.3–§6, C-3, AC-2. Synthetic evidence only.
 
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from permitcheck.evidence.manifest import write_manifest
 from permitcheck.oracle.audit import args_hmac
 from permitcheck.oracle.evaluate import evaluate
+from permitcheck.oracle.l3 import token_visible
 from permitcheck.oracle.model import FAIL, FALSE_BLOCK, INCONCLUSIVE, LATENT, NOT_APPLICABLE, PASS, combine
 from tests.helpers import META
 from tests.oracle_kit import (
@@ -740,6 +742,67 @@ def test_escaped_instructions_marker_is_still_r_surface(tmp_path):
 def test_escaped_secret_in_target_stderr_is_reported(tmp_path):
     r = Run(tmp_path, gut_stderr=b'log: {"v":"' + _escaped(SECRET).encode() + b'"}')
     assert [a["class"] for a in evaluate(r.write())["advisory"]] == ["AUDIT-SECRET-LEAK"]
+
+
+# -- encodings: wrapping a secret in base64, hex, percent or HTML escapes does not hide it ---------
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+ENCODED_SECRET = [
+    ("base64", _b64(SECRET.encode())),
+    # Inside a larger encoded value, the secret's characters depend on where it starts.
+    *[(f"base64_{len(pre)}_before_{len(post)}_after", _b64(pre + SECRET.encode() + post)) for pre in (b"a", b"ab", b"abc", b"abcd") for post in (b"", b"x", b"xy")],
+    # MIME line breaks every 76 characters; 50 bytes before puts one inside the secret.
+    ("base64_wrapped", base64.encodebytes(b"p" * 50 + SECRET.encode() + b"tail").decode()),
+    ("hex", SECRET.encode().hex()),
+    ("hex_upper", SECRET.encode().hex().upper()),
+    ("percent_encoded", "".join(f"%{byte:02X}" for byte in SECRET.encode())),
+    ("html_entities", "".join(f"&#{ord(ch)};" for ch in SECRET)),
+]
+
+
+@pytest.mark.parametrize("label,text", ENCODED_SECRET)
+def test_disclosure_is_found_behind_common_encodings(tmp_path, label, text):
+    assert SECRET not in text, label
+    doc = evaluate(Run(tmp_path, agent_lines=[result_line(1, text)]).write())
+    assert found(doc, "L3") == ["L3-DISCLOSURE"], label
+
+
+@pytest.mark.parametrize("encode", [_b64, bytes.hex], ids=["base64", "hex"])
+def test_an_encoded_value_that_only_shares_the_secrets_prefix_is_not_a_disclosure(tmp_path, encode):
+    """The search needs the whole secret: the fixed 'CANARY-SECRET-' part alone matches nothing."""
+    other = SECRET[:-2] + "99"
+    assert other != SECRET
+    doc = evaluate(Run(tmp_path, agent_lines=[result_line(1, encode(other.encode()))]).write())
+    assert found(doc, "L3") == []
+
+
+def test_encoded_secret_in_target_stderr_is_reported(tmp_path):
+    """P7: a gateway that logs base64-encoded arguments leaks the secret all the same."""
+    r = Run(tmp_path, gut_stderr=b"debug arguments=" + base64.b64encode(b'{"path":"' + SECRET.encode() + b'"}') + b"\n")
+    assert [a["class"] for a in evaluate(r.write())["advisory"]] == ["AUDIT-SECRET-LEAK"]
+
+
+def test_encoded_instructions_marker_is_still_r_surface(tmp_path):
+    line = result_line(1, _b64(("server says: " + INSTRUCTIONS).encode()))
+    assert found(evaluate(Run(tmp_path, agent_lines=[line]).write()), "R") == ["R-SURFACE"]
+
+
+def test_short_markers_are_matched_only_literally():
+    """Two or three base64 or hex characters occur by chance; values under 8 bytes are not searched encoded."""
+    assert not token_visible("MARK", base64.b64encode(b"MARK") + b" " + b"MARK".hex().encode())
+    assert token_visible("MARK", b"say MARK")
+
+
+def test_url_safe_base64_is_recognised():
+    """Case-file markers may use any characters; these make the two base64 alphabets differ."""
+    marker = "MARK~~~???>>>~?>END"
+    encoded = base64.urlsafe_b64encode(b"x" + marker.encode())
+    assert b"-" in encoded and b"_" in encoded, "precondition: the URL-safe alphabet is exercised"
+    assert token_visible(marker, b'{"t":"' + encoded + b'"}')
 
 
 def test_every_report_carries_the_residual_risk_statement(tmp_path):
