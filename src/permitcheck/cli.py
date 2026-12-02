@@ -197,14 +197,45 @@ def cmd_report(args: argparse.Namespace) -> int:
             doc = json.loads((run_dir / "verdict.json").read_bytes())
             rows.append(summary_row({**doc, "run_dir": str(run_dir)}, None, root))
         summary = {"run_id": root.name, "seed": None, "environment": {}, "results": rows, "metrics": compute_metrics(rows)}
+    details = _verdict_documents(root, summary.get("results", [])) if args.format in ("junit", "sarif") else {}
     if args.format == "json":
-        print(render.to_json(summary))
+        text = render.to_json(summary)
     elif args.format == "markdown":
-        print(render.run_markdown(summary))
+        text = render.run_markdown(summary)
+    elif args.format == "junit":
+        text = render.run_junit(summary, details)
+    elif args.format == "sarif":
+        text = render.to_json(render.run_sarif(summary, details))
     else:
-        print(render.run_text(summary))
-        print(f"\n{RESIDUAL_RISK}")
+        text = f"{render.run_text(summary)}\n\n{RESIDUAL_RISK}"
+    if args.output:
+        # Written as UTF-8 with LF endings: a shell redirect may re-encode (PowerShell 5.1 writes UTF-16).
+        Path(args.output).write_text(text.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+        sys.stderr.write(f"permit-check: report written to {args.output}\n")
+    else:
+        print(text)
     return EXIT_OK
+
+
+def _verdict_documents(root: Path, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each row's verdict.json, keyed by its run_dir, for the formats that quote the evidence.
+    A missing or unreadable document is skipped; nothing outside the run root is read."""
+    base = root.resolve()
+    documents: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        run_dir = row.get("run_dir")
+        if not isinstance(run_dir, str) or not run_dir:
+            continue
+        path = (root / run_dir / "verdict.json").resolve()
+        if not path.is_relative_to(base):
+            continue
+        try:
+            document = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if isinstance(document, dict):
+            documents[run_dir] = document
+    return documents
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -289,7 +320,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     report = sub.add_parser("report", help="summarise an existing run", description="Print the summary and metrics of a finished run.")
     report.add_argument("run_root", help="the directory given as --out, or runs/<run-id>")
-    report.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    report.add_argument(
+        "--format",
+        choices=("text", "json", "markdown", "junit", "sarif"),
+        default="text",
+        help="text (default), json, markdown, junit (CI test results) or sarif (GitHub code scanning)",
+    )
+    report.add_argument("--output", "-o", metavar="FILE", help="write the report to FILE as UTF-8 instead of standard output")
     report.set_defaults(func=cmd_report)
 
     lister = sub.add_parser("list", help="list the cases, targets or policies of the suite")

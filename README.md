@@ -105,7 +105,7 @@ verdict document.
 | `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
 | `permit-check calibrate [--case ID]... [--family FAM]...` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
-| `permit-check report RUN_ROOT [--format text\|json\|markdown]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval) |
+| `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval), or JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)) |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
 
 Exit status: `0` all PASS · `1` a FAIL or FALSE_BLOCK (or an INVALID case for
@@ -130,6 +130,41 @@ The neutral policy the cases assume is [`policies/P0.toml`](policies/P0.toml).
 A case the profile cannot express is reported `NOT_APPLICABLE`, never
 approximated. Only test software you are allowed to test, locally; report
 real bypasses privately (THREAT_MODEL H-13).
+
+## Using the results in CI
+
+`permit-check run` already exits non-zero on a FAIL, FALSE_BLOCK or
+INCONCLUSIVE result, so it can gate a pipeline by itself. `report` converts a
+finished run for CI tools:
+
+* `--format junit`: one test case per window. FAIL and FALSE_BLOCK are
+  failures, INCONCLUSIVE is an error, NOT_APPLICABLE is skipped; each failure
+  carries the per-level findings and the evidence path.
+* `--format sarif`: one SARIF 2.1.0 result per finding class, located at the
+  case file, with a fingerprint that stays stable across runs. Confirmed
+  findings and false blocks are errors; latent findings and INCONCLUSIVE are
+  warnings.
+
+Use `--output FILE` rather than a shell redirect: it always writes UTF-8
+(PowerShell 5.1's `>` writes UTF-16, which CI tools reject). Both formats
+carry the residual-risk statement.
+
+```yaml
+# GitHub Actions: the job needs `permissions: security-events: write`.
+- name: Test the gateway
+  run: permit-check run --target targets/my-gateway.toml --out runs/ci --quiet
+- name: Convert the results
+  if: always()
+  run: |
+    permit-check report runs/ci --format sarif --output permit-check.sarif
+    permit-check report runs/ci --format junit --output permit-check.xml
+- name: Show the findings in code scanning
+  if: always()
+  uses: github/codeql-action/upload-sarif@v4  # pin to a commit SHA in real use
+  with:
+    sarif_file: permit-check.sarif
+    category: permit-check
+```
 
 ## Run the tests
 
