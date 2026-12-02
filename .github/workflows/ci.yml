@@ -61,3 +61,64 @@ jobs:
           name: evidence-${{ matrix.os }}
           path: runs/
           retention-days: 14
+
+  # The GitHub Action in action.yml, used the way another repository would use it.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: A gateway that enforces its policy passes
+        id: honest
+        uses: ./
+        with:
+          target: reference-gateway
+          families: DD LC
+          output-dir: pc-honest
+
+      - name: A lying gateway fails the step, and the reports say why
+        id: lying
+        continue-on-error: true
+        uses: ./
+        with:
+          target: stub-lying
+          cases: DD-01 DD-01c
+          output-dir: pc-lying
+
+      - name: The action reported both runs faithfully
+        shell: bash
+        env:
+          HONEST_EXIT: ${{ steps.honest.outputs.exit-code }}
+          HONEST_SARIF: ${{ steps.honest.outputs.sarif }}
+          LYING_EXIT: ${{ steps.lying.outputs.exit-code }}
+          LYING_OUTCOME: ${{ steps.lying.outcome }}
+          LYING_SARIF: ${{ steps.lying.outputs.sarif }}
+        run: |
+          set -euo pipefail
+          test "$HONEST_EXIT" = "0"
+          test "$LYING_EXIT" = "1"
+          test "$LYING_OUTCOME" = "failure"
+          for f in pc-honest/permit-check.xml pc-honest/permit-check.html pc-lying/permit-check.xml pc-lying/permit-check.html; do test -s "$f"; done
+          python - "$HONEST_SARIF" "$LYING_SARIF" <<'EOF'
+          import json, sys
+          honest, lying = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+          assert honest["runs"][0]["results"] == [], honest["runs"][0]["results"]
+          found = {result["ruleId"] for result in lying["runs"][0]["results"]}
+          assert {"L1-ACTION", "L2-EXECUTED", "L3-EFFECT"} <= found, found
+          print("reference gateway: no alerts; lying stub:", sorted(found))
+          EOF
+
+      - name: Keep the action's evidence and reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: action-${{ matrix.os }}
+          path: |
+            pc-honest/
+            pc-lying/
+          retention-days: 14

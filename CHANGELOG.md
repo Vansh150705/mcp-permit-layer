@@ -18,6 +18,11 @@ All notable changes to this project. The format follows
   canary's start command as JSON and writes the gateway's own configuration,
   so gateways that read their upstream servers from a file are supported.
   `stub-config` is a working example.
+- A GitHub Action (`action.yml`): installs PermitCheck from its hash-pinned
+  lock, runs a target profile, writes SARIF, JUnit and HTML reports even when
+  there are findings, adds the summary to the job page, and fails the step
+  with permit-check's exit status. CI runs it on Linux and Windows against a
+  passing and a lying target.
 - Secret detection sees through encodings: a canary secret is found when it is
   percent-encoded, written as HTML character references, or as hex or base64
   (either alphabet, any alignment, line-wrapped or not). This covers

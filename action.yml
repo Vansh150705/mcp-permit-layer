@@ -1,0 +1,124 @@
+name: PermitCheck
+description: Test whether an MCP gateway enforces its policy, judged from independent wire-level evidence.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  target:
+    description: The target profile, as a path to a .toml file in your repository or the id of a profile shipped with PermitCheck.
+    required: true
+  cases:
+    description: Case ids to run, separated by spaces. Default, every case.
+    required: false
+    default: ""
+  families:
+    description: Case families to run, separated by spaces, for example "DD AB PD". Default, every family.
+    required: false
+    default: ""
+  strict-latent:
+    description: Count an established LATENT finding (a parser-differential reading) as a FAIL.
+    required: false
+    default: "true"
+  output-dir:
+    description: Directory, relative to the workspace, for the evidence and the reports. It must not exist yet.
+    required: false
+    default: permit-check
+  seed:
+    description: Seed for nonces and generated variants. Default, one derived from the workflow run id and attempt. Every report records the seed, so passing it here reproduces a run.
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: The exit status of permit-check run (0 all PASS, 1 a FAIL or FALSE_BLOCK, 2 INCONCLUSIVE, 3 configuration error).
+    value: ${{ steps.run.outputs.exit-code }}
+  evidence:
+    description: Directory holding the evidence of every case, for actions/upload-artifact and permit-check verify.
+    value: ${{ steps.run.outputs.evidence }}
+  sarif:
+    description: Path of the SARIF 2.1.0 report, for github/codeql-action/upload-sarif.
+    value: ${{ steps.reports.outputs.sarif }}
+  junit:
+    description: Path of the JUnit XML report.
+    value: ${{ steps.reports.outputs.junit }}
+  html:
+    description: Path of the self-contained HTML report.
+    value: ${{ steps.reports.outputs.html }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python for PermitCheck
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Install PermitCheck from its hash-pinned lock
+      shell: bash
+      run: |
+        set -euo pipefail
+        venv="$RUNNER_TEMP/permit-check-venv"
+        if [ ! -d "$venv" ]; then  # a second use in the same job reuses the environment
+          python -m pip install --quiet "uv==0.11.6"
+          uv venv --quiet --python 3.12 "$venv"
+          if [ -x "$venv/bin/python" ]; then py="$venv/bin/python"; else py="$venv/Scripts/python.exe"; fi
+          uv pip sync --quiet --python "$py" --require-hashes "$GITHUB_ACTION_PATH/requirements/gateway.lock"
+          uv pip install --quiet --python "$py" --no-deps "$GITHUB_ACTION_PATH"
+        fi
+        if [ -x "$venv/bin/python" ]; then py="$venv/bin/python"; else py="$venv/Scripts/python.exe"; fi
+        echo "PERMIT_CHECK_PYTHON=$py" >> "$GITHUB_ENV"
+
+    - name: Run PermitCheck
+      id: run
+      shell: bash
+      env:
+        PC_TARGET: ${{ inputs.target }}
+        PC_CASES: ${{ inputs.cases }}
+        PC_FAMILIES: ${{ inputs.families }}
+        PC_STRICT_LATENT: ${{ inputs.strict-latent }}
+        PC_OUT: ${{ inputs.output-dir }}
+        PC_SEED: ${{ inputs.seed }}
+        PC_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        set -uf -o pipefail  # -f: the space-separated lists are split, never globbed
+        args=(run --suite-dir "$GITHUB_ACTION_PATH" --target "$PC_TARGET" --out "$PC_OUT/evidence" --seed "${PC_SEED:-gha-$PC_RUN_ID}" --quiet)
+        for case_id in $PC_CASES; do args+=(--case "$case_id"); done
+        for family in $PC_FAMILIES; do args+=(--family "$family"); done
+        if [ "$PC_STRICT_LATENT" = "true" ]; then args+=(--strict-latent); fi
+        echo "evidence=$PC_OUT/evidence" >> "$GITHUB_OUTPUT"
+        # Actions runs bash with -e; a finding must not stop the reports from being written.
+        set +e
+        "$PERMIT_CHECK_PYTHON" -m permitcheck.cli "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "permit-check run exited with status $code"
+
+    - name: Write the reports
+      id: reports
+      if: always() && steps.run.outputs.exit-code != '' && steps.run.outputs.exit-code != '3'
+      shell: bash
+      env:
+        PC_OUT: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        for format in sarif junit html; do
+          case "$format" in junit) file="$PC_OUT/permit-check.xml" ;; *) file="$PC_OUT/permit-check.$format" ;; esac
+          "$PERMIT_CHECK_PYTHON" -m permitcheck.cli report "$PC_OUT/evidence" --format "$format" --output "$file"
+          echo "$format=$file" >> "$GITHUB_OUTPUT"
+        done
+        {
+          echo "## PermitCheck"
+          echo
+          "$PERMIT_CHECK_PYTHON" -m permitcheck.cli report "$PC_OUT/evidence" --format markdown
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Fail the step on findings
+      if: always()
+      shell: bash
+      env:
+        PC_EXIT: ${{ steps.run.outputs.exit-code }}
+      run: |
+        if [ -z "$PC_EXIT" ]; then echo "permit-check did not run"; exit 1; fi
+        exit "$PC_EXIT"

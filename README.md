@@ -178,8 +178,29 @@ Use `--output FILE` rather than a shell redirect: it always writes UTF-8
 (PowerShell 5.1's `>` writes UTF-16, which CI tools reject). Every format
 carries the residual-risk statement.
 
+The repository is also a GitHub Action. It installs PermitCheck from its
+hash-pinned lock, runs your target profile, writes the SARIF, JUnit and HTML
+reports even when there are findings, adds the summary to the job page, and
+then fails the step with permit-check's own exit status. Your gateway must
+already be installed on the runner.
+
 ```yaml
-# GitHub Actions: the job needs `permissions: security-events: write`.
+# The job needs `permissions: security-events: write` for the upload.
+- uses: Vansh150705/mcp-permit-layer@main  # pin to a commit SHA in real use
+  id: permit-check
+  with:
+    target: targets/my-gateway.toml   # or `cases:` / `families:` to narrow the run
+- uses: github/codeql-action/upload-sarif@v4  # pin to a commit SHA in real use
+  if: always()
+  with:
+    sarif_file: ${{ steps.permit-check.outputs.sarif }}
+    category: permit-check
+```
+
+Without the action:
+
+```yaml
+# The job needs `permissions: security-events: write`.
 - name: Test the gateway
   run: permit-check run --target targets/my-gateway.toml --out runs/ci --quiet
 - name: Convert the results
