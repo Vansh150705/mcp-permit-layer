@@ -218,6 +218,7 @@ expected, fixed before launch), `evidence/tap.*.jsonl` (R), `evidence/exec.*.jso
 * [`docs/SDK_COMPATIBILITY.md`](docs/SDK_COMPATIBILITY.md) — measured behaviour of `mcp==2.3.0`
 * [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — components, processes, evidence layout
 * [`docs/DECISIONS.md`](docs/DECISIONS.md) — decision register
+* [`ROADMAP.md`](ROADMAP.md) — what comes next, in order; [`CHANGELOG.md`](CHANGELOG.md) — what has shipped
 
 ## Limits (read before relying on a PASS)
 

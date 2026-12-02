@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to this project. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- `permit-check report --format junit|sarif|html` and `--output FILE`.
+  JUnit XML maps verdicts the way the exit status does. SARIF 2.1.0 gives one
+  result per finding class, located at the case file, with stable
+  fingerprints, for GitHub code scanning. The HTML report is one
+  self-contained page with the evidence behind every result that is not a
+  PASS. `--output` always writes UTF-8.
+- `policy_translator = "command"`: any gateway can be tested without changing
+  permit-check. A program in any language receives the neutral policy and the
+  canary's start command as JSON and writes the gateway's own configuration,
+  so gateways that read their upstream servers from a file are supported.
+  `stub-config` is a working example.
+- Secret detection sees through encodings: a canary secret is found when it is
+  percent-encoded, written as HTML character references, or as hex or base64
+  (either alphabet, any alignment, line-wrapped or not). This covers
+  `L3-DISCLOSURE`, the audit-log and stderr leak check, and `not_contains`
+  response assertions.
+- `SECURITY.md`, `CONTRIBUTING.md`, issue forms, a pull request template and
+  Dependabot for the SHA-pinned workflow actions.
+
+### Fixed
+- `permit-check report` on a directory without `run.json` lost every case's
+  family and the target's contradicted audit claims.
+- The Markdown report omitted the residual-risk statement that every report
+  must carry (THREAT_MODEL §9).
+- A target that could not be launched was INCONCLUSIVE with no reason in the
+  run summary; the launch error now reaches it.
+
+### Changed
+- CI actions moved to `actions/checkout` 7.0.1, `actions/setup-python` 7.1.0
+  and `actions/upload-artifact` 7.0.2 (off the deprecated Node 20 runtime).
+
+## [0.1.0] - 2026-12-02
+
+First public release (alpha).
+
+### Added
+- Raw-byte tap, canary MCP upstream with an execution record written before
+  every tool acts, sandbox snapshots, and hash-chained, manifest-sealed
+  evidence.
+- An oracle independent of every gateway, deciding three levels (L1
+  delivery, L2 execution, L3 effects) and the response surface, with
+  modelled decoder readings and LATENT results for parser differentials.
+- An attack catalogue across eight families (DD, AB, PD, MF, PV, LC, FC, CN),
+  each case calibrated to FAIL on the null baseline or on a positive-control
+  mutant.
+- Variant generators and G-BYTES fuzzing in supervised batches.
+- `permit-check verify` re-derives every verdict from stored evidence.
+- PermitLayer, a strict reference gateway, and mutant gateways that each lack
+  one control. Neither is meant for deployment.
+
+[Unreleased]: https://github.com/Vansh150705/mcp-permit-layer/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Vansh150705/mcp-permit-layer/releases/tag/v0.1.0
