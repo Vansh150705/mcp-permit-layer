@@ -18,6 +18,9 @@ All notable changes to this project. The format follows
   canary's start command as JSON and writes the gateway's own configuration,
   so gateways that read their upstream servers from a file are supported.
   `stub-config` is a working example.
+- `permit-check init ID`: writes a target profile and a translator skeleton
+  for a new gateway, never overwriting anything. The skeleton fails until it is
+  written, so its cases are INCONCLUSIVE rather than silently NOT_APPLICABLE.
 - A GitHub Action (`action.yml`): installs PermitCheck from its hash-pinned
   lock, runs a target profile, writes SARIF, JUnit and HTML reports even when
   there are findings, adds the summary to the job page, and fails the step

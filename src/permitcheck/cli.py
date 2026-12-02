@@ -287,6 +287,20 @@ def cmd_fuzz(args: argparse.Namespace) -> int:
     return exit_code(report["final_verdicts"])
 
 
+def cmd_init(args: argparse.Namespace) -> int:
+    from permitcheck.scaffold import init_target
+
+    profile, translator = init_target(args.id, Path(args.dir), upstream_on_command_line=args.upstream_on_command_line)
+    print(f"wrote {profile}")
+    print(f"wrote {translator}")
+    print()
+    print("Next:")
+    print(f"  1. In {profile.name}, set the launch command, the forward contract and the output file name.")
+    print(f"  2. Write the translator in {translator.name}: it turns the neutral policy into the gateway's configuration.")
+    print(f"  3. permit-check run --target {profile} --case DD-01 --case DD-01c   (then every case, then calibrate your expectations)")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="permit-check",
@@ -352,6 +366,20 @@ def build_parser() -> argparse.ArgumentParser:
     fuzz.add_argument("--strict-latent", action="store_true", help="treat an established LATENT finding as FAIL")
     common(fuzz, runs=True)
     fuzz.set_defaults(func=cmd_fuzz)
+
+    init = sub.add_parser(
+        "init",
+        help="start testing a new gateway: write a target profile and a translator skeleton",
+        description="Write <dir>/<id>.toml and <dir>/translators/<id>.py. Nothing is overwritten.",
+    )
+    init.add_argument("id", help="target id: lower-case letters, digits and '-'")
+    init.add_argument("--dir", default="targets", help="directory for the profile (default: %(default)s)")
+    init.add_argument(
+        "--upstream-on-command-line",
+        action="store_true",
+        help="the gateway takes its upstream server after '--' on its command line, not from its configuration file",
+    )
+    init.set_defaults(func=cmd_init)
     return parser
 
 

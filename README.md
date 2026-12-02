@@ -107,6 +107,7 @@ verdict document.
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
 | `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif\|html] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval); JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)); or one self-contained HTML page to hand to people |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
+| `permit-check init ID [--dir DIR] [--upstream-on-command-line]` | Start testing a new gateway: write a target profile and a translator skeleton ([below](#testing-your-own-gateway)) |
 
 Exit status: `0` all PASS · `1` a FAIL or FALSE_BLOCK (or an INVALID case for
 `calibrate`) · `2` INCONCLUSIVE, or nothing could be tested (every result
@@ -124,7 +125,9 @@ writes it in your gateway's own format.
 For any gateway, use a command translator: a small program, in any language,
 that reads the policy (and the canary's start command) as JSON on standard
 input and writes your gateway's configuration file. Nothing in permit-check
-has to change:
+has to change. `permit-check init my-gateway` writes both files to start from;
+until its translator is written, every case is INCONCLUSIVE and says so. The
+profile looks like this:
 
 ```toml
 schema = "permit-check/target/v0"
