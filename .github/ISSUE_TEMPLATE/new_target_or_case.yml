@@ -1,0 +1,28 @@
+name: New target profile or attack case
+description: Propose support for another gateway, or a new attack case
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this?
+      options:
+        - Target profile (another gateway)
+        - Attack case
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: For a gateway, how it is launched and what policy format it uses. For a case, the behaviour being tested and the expected L1/L2/L3 outcome.
+    validations:
+      required: true
+  - type: checkboxes
+    id: allowed
+    attributes:
+      label: Scope
+      options:
+        - label: I am only testing software I am allowed to test, locally.
+          required: true
