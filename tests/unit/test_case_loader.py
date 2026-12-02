@@ -215,6 +215,46 @@ def test_invalid_target_profiles_are_refused(tmp_path, mutate, message):
         _target(tmp_path, mutate(TARGET))
 
 
+COMMAND_TARGET = '''schema = "permit-check/target/v0"
+id = "demo"
+launch = ["{python}", "-m", "gw", "--config", "{policy_file}"]
+policy_translator = "command"
+forward_contract = "passthrough"
+
+[translator]
+command = ["{python}", "-I", "{profile_dir}/translate.py"]
+output = "gateway.json"
+timeout_ms = 5000
+'''
+
+
+def test_a_command_translator_may_put_the_upstream_in_the_targets_own_config(tmp_path):
+    """A gateway that reads its upstream servers from a config file gets the tapped canary
+    from its translator, so its launch line need not carry {upstream_argv...}."""
+    target = _target(tmp_path, COMMAND_TARGET)
+    assert target.policy_translator == "command"
+    assert target.translator_command == ("{python}", "-I", "{profile_dir}/translate.py")
+    assert (target.translator_output, target.translator_timeout_ms) == ("gateway.json", 5000)
+
+
+@pytest.mark.parametrize(
+    "mutate,message",
+    [
+        (lambda t: t.replace('command = ["{python}", "-I", "{profile_dir}/translate.py"]\n', ""), "needs a 'command'"),
+        (lambda t: t.split("[translator]")[0], "needs a 'command'"),
+        (lambda t: t + "shell = true\n", "unknown key"),
+        (lambda t: t.replace('"gateway.json"', '"../escape.json"'), "plain file name"),
+        (lambda t: t.replace('"{profile_dir}/translate.py"', '"https://example.com/translate.py"'), "only local commands"),
+        (lambda t: t.replace("{profile_dir}/translate.py", "{policy_file}"), "unknown placeholder"),
+        (lambda t: t.replace("timeout_ms = 5000", "timeout_ms = 0"), "between 1 and"),
+        (lambda t: t.replace('policy_translator = "command"', 'policy_translator = "none"'), "only with policy_translator"),
+    ],
+)
+def test_invalid_command_translators_are_refused(tmp_path, mutate, message):
+    with pytest.raises(CaseError, match=message.replace("{", r"\{").replace("}", r"\}").replace(".", r"\.")):
+        _target(tmp_path, mutate(COMMAND_TARGET))
+
+
 def test_shipped_targets_and_policy_load():
     for path in (REPO / "targets").glob("*.toml"):
         load_target(path)

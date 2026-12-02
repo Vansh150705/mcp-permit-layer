@@ -134,6 +134,19 @@ def test_report_formats(tmp_path):
     assert data["metrics"]["overall"]["false_block_n"] == 1
 
 
+def test_a_gateway_configured_by_file_is_tested_without_changing_permit_check(tmp_path):
+    """stub-config takes its allowlist and its upstream from a file that a command
+    translator writes; it must be judged exactly like stub-honest."""
+    out = tmp_path / "out"
+    done = cli("run", "--target", "stub-config", "--case", "DD-01", "--case", "DD-01c", "--case", "AB-01", "--out", str(out), "--seed", "cli", "--json")
+    verdicts = {row["case_id"]: row["verdict"] for row in json.loads(done.stdout)["results"]}
+    assert verdicts == {"DD-01": "PASS", "DD-01c": "PASS", "AB-01": "FAIL"}, done.stderr
+    assert done.returncode == 1, "AB-01: the stub enforces tool names, not arguments"
+    config = json.loads((out / "stub-config" / "DD-01" / "policy" / "stub.json").read_text(encoding="utf-8"))
+    assert config["allow"] == ["echo", "echo_kv", "read_file", "slow_echo", "write_file"]
+    assert "permitcheck.tap" in config["upstream"] and config["upstream"][-1].endswith("tap.json")
+
+
 def _suite_copy(tmp_path: Path) -> Path:
     suite = tmp_path / "suite"
     for name in ("targets", "policies"):

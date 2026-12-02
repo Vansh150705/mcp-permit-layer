@@ -53,7 +53,10 @@ runs/<run-id>/<target>/<case>/
   frames.bin              the case's frames, concatenated
   applicability.json      only when the case could not run (NOT_APPLICABLE)
   tap.json, canary.json   configuration written by the runner, read by the children
-  policy.toml | policy.stub.json   the target's translated policy
+  policy.toml | policy.stub.json   the target's translated policy (built-in translators)
+  policy/<output>         the configuration a command translator wrote (runner/policy.py)
+  translator.request.json, translator.stdout.log, translator.stderr.log
+                          what the command translator was asked, and what it said
   hmac.key                per-run audit key handed to the target
   fs.before.json          S0
   fs.after.json           S1 (taken only after the whole process tree has exited)

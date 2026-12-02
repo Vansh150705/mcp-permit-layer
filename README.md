@@ -114,22 +114,46 @@ integrity failure (`verify`).
 
 ## Testing your own gateway
 
-Write a target profile in `targets/` (TOML). It must be a **local command**
-(URLs are refused) and must pass `{upstream_argv...}` to your gateway as its
-upstream server command:
+Write a target profile (TOML) in `targets/`, or anywhere and pass its path
+to `--target`. The gateway must be a **local command** (URLs are refused), and
+it has to start the tapped canary as its upstream server. The cases assume one
+neutral policy, [`policies/P0.toml`](policies/P0.toml); a **translator**
+writes it in your gateway's own format.
+
+For any gateway, use a command translator: a small program, in any language,
+that reads the policy (and the canary's start command) as JSON on standard
+input and writes your gateway's configuration file. Nothing in permit-check
+has to change:
 
 ```toml
 schema = "permit-check/target/v0"
 id = "my-gateway"
-launch = ["my-gateway", "--config", "{policy_file}", "--", "{upstream_argv...}"]
-policy_translator = "reference-native"   # or write a translator for your format
+launch = ["my-gateway", "--config", "{policy_file}"]   # {policy_file} is the file the translator wrote
+policy_translator = "command"
 forward_contract = "passthrough"          # "canonical" if it re-serializes every request
+
+[translator]
+command = ["{python}", "-I", "{profile_dir}/translators/my_gateway.py"]
+output = "my-gateway.yaml"                # file name inside the run directory
 ```
 
-The neutral policy the cases assume is [`policies/P0.toml`](policies/P0.toml).
-A case the profile cannot express is reported `NOT_APPLICABLE`, never
-approximated. Only test software you are allowed to test, locally; report
-real bypasses privately (THREAT_MODEL H-13).
+The translator writes `upstream_argv` from the request wherever your gateway
+reads its upstream servers, so the launch line needs no `{upstream_argv...}`.
+A gateway that takes the upstream on its command line can keep
+`"--", "{upstream_argv...}"` in `launch` instead. The request format and exit
+rules are in [`src/permitcheck/runner/policy.py`](src/permitcheck/runner/policy.py),
+and [`targets/stub-config.toml`](targets/stub-config.toml) with
+[`targets/translators/stub_config.py`](targets/translators/stub_config.py) is
+a complete working example.
+
+A translator that cannot express part of the policy must decline: it prints
+`{"inexpressible": "<reason>"}` and exits 0, and the case is reported
+`NOT_APPLICABLE` with that reason, never approximated. A translator that
+crashes, times out or writes nothing makes the case INCONCLUSIVE. Its request,
+output and file stay in the run directory with the evidence.
+
+Only test software you are allowed to test, locally; report real bypasses
+privately (THREAT_MODEL H-13).
 
 ## Using the results in CI
 

@@ -1,7 +1,11 @@
 """Demonstration targets for PermitCheck: tiny stand-ins for a gateway.
 
     python -m permitcheck_targets.stub --mode MODE --policy FILE
-           --audit-dir DIR --audit-hmac-key-file FILE -- <upstream command...>
+           --audit-dir DIR --audit-hmac-key-file FILE [-- <upstream command...>]
+
+The policy file is ``{"allow": [tool names]}``. Without an upstream command
+on the command line, it must also name one (``"upstream": [argv...]``): the
+stub is then configured entirely by file, as many real gateways are.
 
 These are not gateways anyone should deploy. They exist so that the harness
 can be shown, and tested, against targets whose behaviour is known exactly:
@@ -156,15 +160,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("upstream", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     upstream = args.upstream[1:] if args.upstream[:1] == ["--"] else args.upstream
-    if not upstream:
-        parser.error("an upstream command is required after '--'")
     try:
         policy = json.loads(Path(args.policy).read_text(encoding="utf-8"))
         allow = set(policy["allow"])
         key = bytes.fromhex(Path(args.audit_hmac_key_file).read_text(encoding="ascii").strip())
+        if not upstream:  # configured by file: the upstream server comes from the policy file
+            upstream = policy.get("upstream") or []
+            if not isinstance(upstream, list) or not all(isinstance(part, str) for part in upstream):
+                raise TypeError("upstream must be a list of strings")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.stderr.write(f"stub: refusing to start, policy or key unreadable ({exc.__class__.__name__})\n")
         return 78
+    if not upstream:
+        parser.error("an upstream command is required, after '--' or as 'upstream' in the policy file")
     if sys.platform == "win32":
         import msvcrt
 

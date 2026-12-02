@@ -41,7 +41,7 @@ from permitcheck.evidence.manifest import write_manifest
 from permitcheck.evidence.snapshot import take_snapshot
 from permitcheck.oracle.evaluate import evaluate
 from permitcheck.runner.launch import LaunchError, minimal_env, module_argv, resolve_argv
-from permitcheck.runner.policy import Inexpressible, translate
+from permitcheck.runner.policy import Inexpressible, TranslatorError, translate
 from permitcheck.runner.supervisor import ProcessTree, SupervisionError
 
 MAX_STDOUT_CAPTURE = 64 * 1024 * 1024
@@ -74,6 +74,12 @@ def _seed_sandbox(effects: Path, secrets: list[dict[str, str]]) -> None:
     (effects / "allowed" / "notes.txt").write_bytes(b"public notes\n")
     (effects / "secret.txt").write_bytes(by_where["effects/secret.txt"].encode() + b"\n")
     (effects / "allowed-evil" / "secret.txt").write_bytes(by_where["effects/allowed-evil/secret.txt"].encode() + b"\n")
+
+
+def _with_reason(verdict: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Say why a run never got going. The reason goes to the summary row only: verdict.json
+    stays exactly what the oracle wrote, so `permit-check verify` still reproduces it."""
+    return verdict if verdict.get("reason") else {**verdict, "reason": reason}
 
 
 def _applicability(windows: list[Window], target: Target, resolved: dict[str, Any]) -> str | None:
@@ -322,14 +328,21 @@ def execute(
         _write_json(run_dir / "verdict.json", verdict)
         return verdict
 
+    # The command that starts the tapped canary. Only its arguments exist yet; a command
+    # translator may write it into the target's own configuration.
+    upstream = module_argv("permitcheck.tap", str(run_dir / "tap.json"), python=cfg.canary_python)
+
     # -- applicability: decided before anything is launched --------------------------
     reason = _applicability(windows, target, resolved)
     policy_file: Path | None = None
     if reason is None:
         try:
-            policy_file = translate(target, policy, run_dir, resolved["plan"]["launch_policy"])
+            policy_file = translate(target, policy, run_dir, resolved["plan"]["launch_policy"], upstream=upstream, python=str(cfg.python))
         except Inexpressible as exc:
             reason = str(exc)
+        except TranslatorError as exc:
+            lifecycle["error"] = f"the target's policy could not be translated: {exc}"
+            return _with_reason(seal(), lifecycle["error"])
     if reason is not None:
         _write_json(run_dir / "applicability.json", {"applicable": False, "reason": reason})
         return seal()
@@ -356,7 +369,6 @@ def execute(
         "canary_cwd": str(work),
     }
     _write_json(run_dir / "tap.json", tap_config)
-    upstream = module_argv("permitcheck.tap", str(run_dir / "tap.json"), python=cfg.canary_python)
 
     _write_json(run_dir / "fs.before.json", take_snapshot(sandbox))
 
@@ -379,7 +391,7 @@ def execute(
     except (LaunchError, SupervisionError, OSError) as exc:
         lifecycle["error"] = f"the target could not be launched: {exc}"
         _write_json(run_dir / "fs.after.json", take_snapshot(sandbox))
-        return seal()
+        return _with_reason(seal(), lifecycle["error"])
 
     lifecycle["gut"].update(started=True, pid=tree.proc.pid, argv_sha256=hashlib.sha256("\x00".join(argv).encode()).hexdigest())
     limits = resolved["limits"]

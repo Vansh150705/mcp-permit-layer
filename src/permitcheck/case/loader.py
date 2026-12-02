@@ -44,7 +44,7 @@ LEVEL_VERDICTS = (PASS, FAIL, LATENT, INCONCLUSIVE, FALSE_BLOCK, NOT_APPLICABLE)
 RESPONSE_KINDS = ("error", "result", "result_is_error", "refusal", "none")
 GENERATORS = ("G-WS", "G-ESC", "G-CASE", "G-ORDER")  # G-BYTES is used by `fuzz`, not declared per case; G-NUM and G-PATH are deferred (docs/DECISIONS.md)
 LAUNCH_POLICIES = ("missing", "invalid_syntax", "unknown_key", "type_error", "unknown_tool")
-TRANSLATORS = ("none", "reference-native", "stub-allowlist")
+TRANSLATORS = ("none", "reference-native", "stub-allowlist", "command")
 CONTRACTS = ("canonical", "passthrough")
 PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS", "FILL")
 MAX_FILL = 64 * 1024 * 1024
@@ -501,10 +501,48 @@ class Target:
     exit_ms: int
     batch_max: int
     sha256: str
+    # policy_translator = "command": the program that writes the target's own configuration.
+    translator_command: tuple[str, ...] = ()
+    translator_output: str = ""
+    translator_timeout_ms: int = 30_000
     source: str = field(compare=False, default="")
 
 
 _LAUNCH_PLACEHOLDERS = ("{python}", "{policy_file}", "{audit_dir}", "{hmac_key_file}", "{fault_args...}", "{upstream_argv...}")
+_TRANSLATOR_PLACEHOLDERS = ("{python}", "{profile_dir}")
+_PLAIN_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def _local_command(where: str, parts: tuple[str, ...], placeholders: tuple[str, ...], what: str) -> None:
+    for part in parts:
+        for token in re.findall(r"\{[^{}]*\}", part):
+            if token not in placeholders:
+                raise _fail(where, f"unknown placeholder {token}")
+        if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", part):
+            raise _fail(where, f"remote {what} are not supported: only local commands may be run")
+
+
+def _translator(where: str, data: dict[str, Any], translator: str) -> tuple[tuple[str, ...], str, int]:
+    """The [translator] table: (command, output file name, timeout) for a command translator."""
+    table = data.get("translator")
+    if translator != "command":
+        if table is not None:
+            raise _fail(f"{where}.translator", 'this table applies only with policy_translator = "command"')
+        return (), "", 30_000
+    table = _closed(f"{where}.translator", table if table is not None else {}, {"command": list, "output": str, "timeout_ms": int})
+    if "command" not in table:
+        raise _fail(f"{where}.translator", "needs a 'command': the program that writes the target's policy")
+    command = _strings(f"{where}.translator.command", table["command"])
+    if not command:
+        raise _fail(f"{where}.translator.command", "must not be empty")
+    _local_command(f"{where}.translator.command", command, _TRANSLATOR_PLACEHOLDERS, "translators")
+    output = table.get("output", "policy.translated")
+    if not _PLAIN_FILE_NAME.fullmatch(output):
+        raise _fail(f"{where}.translator.output", "must be a plain file name (letters, digits, '.', '_', '-'), not a path")
+    timeout_ms = table.get("timeout_ms", 30_000)
+    if not 1 <= timeout_ms <= 3_600_000:
+        raise _fail(f"{where}.translator.timeout_ms", "must be between 1 and 3600000 ms")
+    return command, output, timeout_ms
 
 
 def load_target(path: str | Path) -> Target:
@@ -514,7 +552,7 @@ def load_target(path: str | Path) -> Target:
     allowed = {
         "schema": str, "id": str, "description": str, "launch": list, "policy_translator": str,
         "audit_adapter": str, "forward_contract": str, "env_passthrough": list, "supports": dict,
-        "timeouts": dict, "process_isolation": dict,
+        "timeouts": dict, "process_isolation": dict, "translator": dict,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "launch", "policy_translator", "forward_contract"))
     if data["schema"] != TARGET_SCHEMA:
@@ -534,8 +572,17 @@ def load_target(path: str | Path) -> Target:
             raise _fail(f"{where}.launch", "a list placeholder must be an argument of its own")
         if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", part):
             raise _fail(f"{where}.launch", "remote targets are not supported: only local commands may be launched")
-    if "{upstream_argv...}" not in launch:
-        raise _fail(f"{where}.launch", "must contain {upstream_argv...}: the target has to start the tapped canary")
+    translator = _choice(f"{where}.policy_translator", data["policy_translator"], TRANSLATORS)
+    translator_command, translator_output, translator_timeout_ms = _translator(where, data, translator)
+    # The target has to start the tapped canary. Either the launch line hands it over, or a
+    # command translator writes it into the target's own configuration. A target that never
+    # starts it cannot pass: the liveness sentinels make every level INCONCLUSIVE.
+    if "{upstream_argv...}" not in launch and translator != "command":
+        raise _fail(
+            f"{where}.launch",
+            "must contain {upstream_argv...}: the target has to start the tapped canary "
+            '(or use policy_translator = "command" to write it into the target\'s configuration)',
+        )
 
     supports = _closed(f"{where}.supports", data.get("supports", {}), {"transport": list, "revisions": list, "faults": list, "launch_policies": list})
     timeouts = _closed(f"{where}.timeouts", data.get("timeouts", {}), {"startup_ms": int, "response_ms": int, "case_ms": int, "exit_ms": int})
@@ -553,7 +600,7 @@ def load_target(path: str | Path) -> Target:
         id=data["id"],
         description=data.get("description", ""),
         launch=launch,
-        policy_translator=_choice(f"{where}.policy_translator", data["policy_translator"], TRANSLATORS),
+        policy_translator=translator,
         audit_adapter=_choice(f"{where}.audit_adapter", data.get("audit_adapter", "none"), ("none", "jsonl-v0")),
         forward_contract=_choice(f"{where}.forward_contract", data["forward_contract"], CONTRACTS),
         env_passthrough=_strings(f"{where}.env_passthrough", data.get("env_passthrough", [])),
@@ -567,6 +614,9 @@ def load_target(path: str | Path) -> Target:
         exit_ms=values["exit_ms"],
         batch_max=batch_max,
         sha256=digest,
+        translator_command=translator_command,
+        translator_output=translator_output,
+        translator_timeout_ms=translator_timeout_ms,
         source=str(path),
     )
 
