@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Workflow actions are pinned by commit SHA; Dependabot proposes SHA bumps.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # Wait a week before proposing a newly published version.
+    cooldown:
+      default-days: 7
