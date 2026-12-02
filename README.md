@@ -109,8 +109,9 @@ verdict document.
 | `permit-check list cases\|targets\|policies` | What the suite contains |
 
 Exit status: `0` all PASS · `1` a FAIL or FALSE_BLOCK (or an INVALID case for
-`calibrate`) · `2` INCONCLUSIVE · `3` configuration error · `4` evidence
-integrity failure (`verify`).
+`calibrate`) · `2` INCONCLUSIVE, or nothing could be tested (every result
+NOT_APPLICABLE) · `3` configuration error · `4` evidence integrity failure
+(`verify`).
 
 ## Testing your own gateway
 

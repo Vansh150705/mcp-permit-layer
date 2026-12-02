@@ -40,6 +40,9 @@ All notable changes to this project. The format follows
   run summary; the launch error now reaches it.
 
 ### Changed
+- A run in which every case is NOT_APPLICABLE now exits 2 and says that
+  nothing was tested. It used to exit 0, so a CI gate went green on a target
+  that could express none of the cases.
 - CI actions moved to `actions/checkout` 7.0.1, `actions/setup-python` 7.1.0
   and `actions/upload-artifact` 7.0.2 (off the deprecated Node 20 runtime).
 

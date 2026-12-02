@@ -4,7 +4,8 @@ Exit status
     0  every result is PASS (LATENT and NOT_APPLICABLE do not fail a run
        unless --strict-latent is given)
     1  at least one FAIL or FALSE_BLOCK; for `calibrate`, at least one INVALID case
-    2  no failure, but at least one INCONCLUSIVE result
+    2  no failure, but at least one INCONCLUSIVE result, or nothing could be
+       tested at all (every result NOT_APPLICABLE)
     3  usage or configuration error (bad case file, unknown target, ...)
     4  `verify` only: evidence integrity failure, or the stored verdict could
        not be reproduced from the evidence
@@ -39,7 +40,13 @@ def exit_code(verdicts: list[str]) -> int:
         return EXIT_FAIL
     if "INCONCLUSIVE" in verdicts:
         return EXIT_INCONCLUSIVE
+    if _nothing_tested(verdicts):
+        return EXIT_INCONCLUSIVE  # no evidence was gathered, so there is nothing to pass
     return EXIT_OK
+
+
+def _nothing_tested(verdicts: list[str]) -> bool:
+    return bool(verdicts) and all(v == "NOT_APPLICABLE" for v in verdicts)
 
 
 def _default_jobs() -> int:
@@ -88,6 +95,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         rows += run_variants(suite, target, cases, out_root, cfg, per_generator=args.variants, jobs=args.jobs, progress=_progress(args.json or args.quiet))
     summary = write_run_summary(out_root, run_id, seed, rows, {"target": target.id, "strict_latent": cfg.strict_latent})
+    if _nothing_tested([row["verdict"] for row in rows]):
+        sys.stderr.write(f"permit-check: nothing was tested: every case is NOT_APPLICABLE for {target.id} (the reasons are in the results)\n")
 
     if args.json:
         print(render.to_json(summary))

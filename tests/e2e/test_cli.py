@@ -77,6 +77,14 @@ def test_run_inconclusive_exits_two(tmp_path):
     assert done.returncode == 2 and "INCONCLUSIVE" in done.stdout
 
 
+def test_a_run_in_which_nothing_could_be_tested_is_not_a_pass(tmp_path):
+    """Every case NOT_APPLICABLE means no evidence was gathered at all. A CI gate must not go
+    green on that (say, a translator that declines everything): exit 2, and say why."""
+    done = cli("run", "--target", "stub-honest", "--case", "FC-03", "--case", "FC-09", "--out", str(tmp_path / "out"), "--seed", "cli")
+    assert done.returncode == 2
+    assert "nothing was tested" in done.stderr
+
+
 @pytest.mark.parametrize(
     "args,message",
     [
