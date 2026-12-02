@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from permitcheck.oracle.evaluate import RESIDUAL_RISK
+
 LEVELS = ("L1", "L2", "L3", "R")
 _MARK = {"PASS": "ok", "FAIL": "FAIL", "INCONCLUSIVE": "??", "LATENT": "latent", "FALSE_BLOCK": "blocked", "NOT_APPLICABLE": "n/a"}
 
@@ -130,6 +132,7 @@ def run_markdown(summary: dict[str, Any]) -> str:
             + " | ".join(levels.get(level, "-") for level in LEVELS)
             + f" | {found} |"
         )
+    lines += ["", f"> {RESIDUAL_RISK}"]
     return "\n".join(lines) + "\n"
 
 

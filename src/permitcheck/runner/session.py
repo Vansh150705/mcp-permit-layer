@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from permitcheck import __version__
-from permitcheck.case.loader import Case, CaseError, PolicyIntent, Target, load_policy, load_suite, load_target
+from permitcheck.case.loader import FAMILIES, Case, CaseError, PolicyIntent, Target, load_policy, load_suite, load_target
 from permitcheck.case.resolve import Window
 from permitcheck.runner.run import RunConfig, execute
 
@@ -130,6 +130,12 @@ def environment() -> dict[str, Any]:
     }
 
 
+def _family_of(case_id: Any) -> str | None:
+    """A case's family is its id prefix (case/loader.py); None when the prefix names no family."""
+    prefix = str(case_id or "")[:2]
+    return prefix if prefix in FAMILIES else None
+
+
 def summary_row(verdict: dict[str, Any], case: Case | None, out_root: Path, variant: dict[str, Any] | None = None) -> dict[str, Any]:
     run_dir = Path(verdict.get("run_dir", ""))
     try:
@@ -139,7 +145,7 @@ def summary_row(verdict: dict[str, Any], case: Case | None, out_root: Path, vari
     return {
         "case_id": verdict.get("case_id"),
         "kind": case.kind if case else verdict.get("kind"),
-        "family": case.family if case else None,
+        "family": case.family if case else _family_of(verdict.get("case_id")),
         "target": verdict.get("target"),
         "variant": variant,
         "verdict": verdict["verdict"],

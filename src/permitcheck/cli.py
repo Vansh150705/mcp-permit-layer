@@ -28,7 +28,7 @@ from permitcheck.report import render
 from permitcheck.report.metrics import compute_metrics
 from permitcheck.runner.calibrate import calibrate, calibration_text
 from permitcheck.runner.run import RunConfig
-from permitcheck.runner.session import find_suite_root, load_suite_dir, new_run_id, run_cases, write_run_summary
+from permitcheck.runner.session import find_suite_root, load_suite_dir, new_run_id, run_cases, summary_row, write_run_summary
 
 EXIT_OK, EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_USAGE, EXIT_INTEGRITY = 0, 1, 2, 3, 4
 DERIVED_KEYS = ("duration_ms", "run_dir")  # added by the runner; not part of the oracle's output
@@ -190,18 +190,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     if summary_path.is_file():
         summary = json.loads(summary_path.read_bytes())
     else:
-        # No summary: rebuild one from the per-case verdicts found under the directory.
+        # No summary: rebuild one from the per-case verdicts found under the directory,
+        # with the same rows a run writes (family, advisory and notes included).
         rows = []
         for run_dir in _run_dirs([args.run_root]):
             doc = json.loads((run_dir / "verdict.json").read_bytes())
-            rows.append(
-                {
-                    "case_id": doc.get("case_id"), "kind": doc.get("kind"), "family": None, "target": doc.get("target"),
-                    "verdict": doc["verdict"], "levels": {k: v["verdict"] for k, v in doc.get("levels", {}).items()},
-                    "confirmed_classes": doc.get("confirmed_classes", []), "latent_classes": doc.get("latent_classes", []),
-                    "exploitable_with": doc.get("exploitable_with", []), "advisory": [], "notes": [], "run_dir": str(run_dir),
-                }  # fmt: skip
-            )
+            rows.append(summary_row({**doc, "run_dir": str(run_dir)}, None, root))
         summary = {"run_id": root.name, "seed": None, "environment": {}, "results": rows, "metrics": compute_metrics(rows)}
     if args.format == "json":
         print(render.to_json(summary))
