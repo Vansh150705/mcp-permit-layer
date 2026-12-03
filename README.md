@@ -27,7 +27,11 @@ compared with the evidence but never decides a verdict.
 
 This repository also contains **PermitLayer**, a small reference gateway used
 to validate the harness, and deliberately broken *mutant* gateways that prove
-each test can fail. Neither is meant for deployment.
+each test can fail. Neither is meant for deployment. Nor is the **canary**: it
+is a test fixture, not an MCP server to connect to an agent. Its tools
+(`write_file`, `delete_path`, `admin_reset` and others) are deliberately
+permissive inside the sandbox the harness creates for each run, so that a
+gateway failure has a visible effect, and they refuse any path outside it.
 
 ## Status
 
