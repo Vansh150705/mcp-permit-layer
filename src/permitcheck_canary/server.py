@@ -37,7 +37,7 @@ from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
-from permitcheck.catalogue import CANARY_FAULTS, PROMPT_NAME, RESOURCE_URI
+from permitcheck.catalogue import ANNOTATIONS, CANARY_FAULTS, PROMPT_NAME, RESOURCE_URI
 from permitcheck_canary.recorder import ExecutionRecorder
 from permitcheck_canary.tools import (
     CATALOGUE,
@@ -149,6 +149,7 @@ class Canary:
                     name=name,
                     description=description,
                     input_schema={"type": "object", "properties": properties, "required": required},
+                    annotations=types.ToolAnnotations.model_validate(ANNOTATIONS[name]),
                 )
                 for name, (description, properties, required) in CATALOGUE.items()
             ]

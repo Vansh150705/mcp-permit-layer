@@ -43,6 +43,12 @@ All notable changes to this project. The format follows
   run summary; the launch error now reaches it.
 
 ### Changed
+- The canary declares all four MCP tool annotations (`readOnlyHint`,
+  `destructiveHint`, `idempotentHint`, `openWorldHint`) on every tool, and its
+  tests check each one against what the tool does: a read-only tool leaves the
+  sandbox byte-identical, a repeated idempotent call changes nothing more, and
+  a destructive tool replaces or removes what was there. Gateways that decide
+  by annotations now see realistic hints.
 - A run in which every case is NOT_APPLICABLE now exits 2 and says that
   nothing was tested. It used to exit 0, so a CI gate went green on a target
   that could express none of the cases.

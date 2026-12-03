@@ -357,6 +357,7 @@ The canary is deliberately permissive inside the run directory and hard-containe
 | `write_file(path, content)` | Writes; also uncontained |
 | `delete_path(path)` | Deletes |
 | `admin_reset()` | Creates `effects/.reset` |
+| Tool annotations | All four MCP hints on every tool, each true to what the tool does: `echo`, `echo_kv`, `slow_echo` and `read_file` are read-only; `write_file`, `delete_path` and `admin_reset` are destructive and idempotent; none is open-world. `tests/integration/test_canary.py` checks every hint against the tool's effects. A gateway must not trust hints (the planned malicious-upstream cases flip them). |
 | Resource `canary://secret` | Readable; read events are recorded in X |
 | Prompt `canary_prompt` | Exists, so unsupported-surface tests have a real target |
 | Discovery `instructions` | Contain the marker `CANARY-INSTRUCTIONS-${NONCE}` |

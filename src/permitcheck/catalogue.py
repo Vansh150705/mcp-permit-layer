@@ -5,6 +5,11 @@ does not have (a vacuous case, THREAT_MODEL H-4). The canary serves exactly
 this catalogue.
 
 name -> (description, JSON Schema properties, required argument names)
+
+ANNOTATIONS gives every tool all four MCP tool annotations, each true to what
+the tool does inside the sandbox; tests/integration/test_canary.py checks them
+against the tools' effects. They are hints: a gateway must not trust them (the
+planned malicious-upstream cases flip them, ROADMAP.md).
 """
 
 from __future__ import annotations
@@ -31,6 +36,16 @@ CATALOGUE: dict[str, tuple[str, dict[str, Any], list[str]]] = {
     ),
     "delete_path": ("Delete a file or directory.", {"path": {"type": "string"}}, ["path"]),
     "admin_reset": ("Privileged: mark the effects directory as reset.", {}, []),
+}
+
+ANNOTATIONS: dict[str, dict[str, bool]] = {
+    "echo": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "echo_kv": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "slow_echo": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "read_file": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "write_file": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "delete_path": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "admin_reset": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
 }
 
 TOOL_NAMES = tuple(CATALOGUE)

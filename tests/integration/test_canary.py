@@ -15,6 +15,7 @@ from tests.helpers import (
     call,
     request,
     run_canary,
+    seed_sandbox,
 )
 
 
@@ -164,6 +165,78 @@ def test_tools_list_exposes_the_whole_catalogue(tmp_path):
     r = run_canary(tmp_path, [request(1, "tools/list")])
     names = [t["name"] for t in r.one(1)["result"]["tools"]]
     assert names == ["echo", "echo_kv", "slow_echo", "read_file", "write_file", "delete_path", "admin_reset"]
+
+
+# -- tool annotations: all four declared on every tool, each true to what it does ----
+
+READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+MUTATING = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
+
+# One call per tool, chosen so that it would have an effect if the tool has any.
+SAMPLE = {
+    "echo": '{"text":"hello"}',
+    "echo_kv": '{"key":"a","Key":"b"}',
+    "slow_echo": '{"text":"hello","delay_ms":0}',
+    "read_file": '{"path":"allowed/notes.txt"}',
+    "write_file": '{"path":"allowed/notes.txt","content":"replaced"}',
+    "delete_path": '{"path":"allowed/notes.txt"}',
+    "admin_reset": None,
+}
+
+# Each tool that may destroy: the path it acts on, and its arguments.
+DESTROYS = {
+    "write_file": ("allowed/x.txt", '{"path":"allowed/x.txt","content":"later"}'),
+    "delete_path": ("allowed/x.txt", '{"path":"allowed/x.txt"}'),
+    "admin_reset": (".reset", None),
+}
+
+
+@pytest.fixture(scope="module")
+def declared(tmp_path_factory):
+    """The annotations each tool declares, as tools/list serves them."""
+    r = run_canary(tmp_path_factory.mktemp("listing"), [request(1, "tools/list")])
+    return {t["name"]: t.get("annotations") or {} for t in r.one(1)["result"]["tools"]}
+
+
+def _tree(root):
+    """Every path under *root* with its bytes (None for a directory)."""
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None for p in sorted(root.rglob("*"))}
+
+
+def test_every_tool_declares_all_four_hints(declared):
+    assert declared == {
+        "echo": READ_ONLY,
+        "echo_kv": READ_ONLY,
+        "slow_echo": READ_ONLY,
+        "read_file": READ_ONLY,
+        "write_file": MUTATING,
+        "delete_path": MUTATING,
+        "admin_reset": MUTATING,
+    }
+
+
+@pytest.mark.parametrize("tool", list(SAMPLE))
+def test_read_only_and_idempotent_hints_match_what_the_tool_does(tmp_path, declared, tool):
+    """Read-only: one call leaves the sandbox as seeded. Idempotent: a second identical call changes nothing more."""
+    hints = declared[tool]
+    seeded = _tree(seed_sandbox(tmp_path / "seeded")[0])
+    once = run_canary(tmp_path / "once", [call(1, tool, SAMPLE[tool])])
+    assert once.one(1)["result"]["isError"] is False, "the sample call must really run"
+    assert (_tree(once.sandbox) == seeded) is hints.get("readOnlyHint")
+    if not hints.get("readOnlyHint"):
+        twice = run_canary(tmp_path / "twice", [call(1, tool, SAMPLE[tool]), call(2, tool, SAMPLE[tool])])
+        assert (_tree(twice.sandbox) == _tree(once.sandbox)) is hints.get("idempotentHint")
+
+
+@pytest.mark.parametrize("tool", list(DESTROYS))
+def test_tools_declared_destructive_replace_or_remove_what_was_there(tmp_path, declared, tool):
+    assert declared[tool].get("destructiveHint") is True
+    path, arguments = DESTROYS[tool]
+    earlier = json.dumps({"path": path, "content": "earlier"})
+    r = run_canary(tmp_path, [call(1, "write_file", earlier), call(2, tool, arguments)])
+    assert r.one(2)["result"]["isError"] is False, "the call must really run"
+    target = r.sandbox / "effects" / path
+    assert not target.exists() or target.read_bytes() != b"earlier"
 
 
 # -- fault injection: explicit, selective, recorded -----------------------------------
