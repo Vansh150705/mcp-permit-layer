@@ -4,6 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
+[![M8ven Score](https://m8ven.ai/badge/mcp/vansh150705-mcp-permit-layer-uaw6av?v=bf5ebd355fcf14b8ba6efec20f734da8)](https://m8ven.ai/mcp/vansh150705-mcp-permit-layer-uaw6av?s=readme)
 
 **PermitCheck** (`permit-check`) is a black-box test harness that checks, from
 independent evidence, whether an MCP gateway actually enforces its policy.
