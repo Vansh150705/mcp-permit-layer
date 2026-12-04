@@ -15,6 +15,12 @@ Sentinel policy (FP-9, docs/oracle.md §3):
   era-downgrade behaviour can be tested on a connection nothing has locked yet;
 * a **barrier** sentinel follows every frame whose ``sync`` is ``barrier``; it
   paces the driver and proves the pipeline was still alive at that point.
+
+Protocol era (``permitcheck.eras``): the run's revision decides how requests
+look. Modern requests carry the version in ``${META}``; legacy requests carry
+none (``${META}`` is ``{}``), and the runner first opens the connection with
+``initialize`` and ``notifications/initialized`` (a ``handshake`` step), unless
+the case does that itself (``handshake = "case"``).
 """
 
 from __future__ import annotations
@@ -25,21 +31,38 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any
 
-from permitcheck.case.loader import Case, CaseError, FrameSpec, Target, expand
+from permitcheck.case.loader import Case, CaseError, FrameSpec, Target, expand, response_id
 from permitcheck.catalogue import CANARY_FAULTS, DISCOVERY_FAULT, GATEWAY_FAULTS
+from permitcheck.eras import LEGACY, era_of
 from permitcheck.evidence.chain import b64
 from permitcheck.jcs import canonicalize
 from permitcheck.oracle.model import SCHEMA_RESOLVED
 from permitcheck.oracle.reading import PROTOCOL_VERSION
 from permitcheck.oracle.strictjson import strict_loads
 
+CLIENT_INFO = '{"name":"permit-check","version":"0.1.0"}'
 META = (
     '{"io.modelcontextprotocol/protocolVersion":"' + PROTOCOL_VERSION + '",'
     '"io.modelcontextprotocol/clientCapabilities":{},'
-    '"io.modelcontextprotocol/clientInfo":{"name":"permit-check","version":"0.1.0"}}'
+    '"io.modelcontextprotocol/clientInfo":' + CLIENT_INFO + "}"
 )
+LEGACY_META = "{}"  # a legacy request's version was fixed by initialize; its _meta carries nothing of ours
+INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
 _ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TERMINATORS = {"lf": b"\n", "crlf": b"\r\n", "none": b""}
+
+
+def meta_for(revision: str) -> str:
+    """What ``${META}`` expands to for a request in *revision*."""
+    return LEGACY_META if era_of(revision) == LEGACY else META
+
+
+def initialize_frame(rid: str, revision: str) -> bytes:
+    """The legacy handshake request the runner opens a connection with."""
+    return (
+        '{"jsonrpc":"2.0","id":"%s","method":"initialize","params":{"protocolVersion":"%s","capabilities":{},"clientInfo":%s}}\n'
+        % (rid, revision, CLIENT_INFO)
+    ).encode("ascii")
 
 
 def derive(seed: str, *labels: str, length: int = 16) -> str:
@@ -64,12 +87,13 @@ class Window:
     fuzz: bool = False
 
 
-def window_values(seed: str, label: str, fault_trigger: str, root_abs: bytes) -> dict[str, bytes]:
+def window_values(seed: str, label: str, fault_trigger: str, root_abs: bytes, revision: str = PROTOCOL_VERSION) -> dict[str, bytes]:
     return {
-        "META": META.encode("ascii"),
+        "META": meta_for(revision).encode("ascii"),
         "NONCE": derive(seed, label, "nonce").encode("ascii"),
         "FAULT": fault_trigger.encode("ascii"),
         "ROOT_ABS": root_abs,
+        "REVISION": revision.encode("ascii"),
     }
 
 
@@ -77,10 +101,10 @@ def with_frames(case: Case, frames: tuple[Any, ...]) -> Case:
     return replace(case, frames=frames)
 
 
-def sentinel_frame(rid: str, nonce: str) -> bytes:
+def sentinel_frame(rid: str, nonce: str, revision: str = PROTOCOL_VERSION) -> bytes:
     return (
         '{"jsonrpc":"2.0","id":"%s","method":"tools/call","params":{"name":"echo","arguments":{"text":"%s"},"_meta":%s}}\n'
-        % (rid, nonce, META)
+        % (rid, nonce, meta_for(revision))
     ).encode("ascii")
 
 
@@ -92,11 +116,23 @@ def resolve(
     effects_abs: str,
     unit_id: str | None = None,
     intent: dict[str, Any] | None = None,
+    revision: str | None = None,
 ) -> dict[str, Any]:
-    """Build the resolved run unit for one or more windows against *target*."""
+    """Build the resolved run unit for one or more windows against *target*.
+
+    *revision* is the MCP protocol revision the run speaks (default: the first
+    one the target profile lists). Whether the target speaks it, and whether the
+    case means anything in its era, is decided by the runner before launch.
+    """
     if not windows:
         raise CaseError("nothing to resolve")
     first = windows[0].case
+    revision = revision or target.revisions[0]
+    if first.kind == "launch" and revision not in target.revisions:
+        # A launch case sends nothing. If the target wrongly starts its upstream anyway,
+        # what it sends there is judged by the protocol the target itself speaks.
+        revision = target.revisions[0]
+    era = era_of(revision)
     batch = len(windows) > 1
     if batch:
         for window in windows:
@@ -139,12 +175,25 @@ def resolve(
         sentinels.append({"index": index, "role": role, "id": f"pc-s{index}-{nonce}", "nonce": nonce, "expect": expect})
         steps.append({"kind": "sentinel", "sentinel": index, "deadline_ms": deadline_ms})
 
+    handshake: dict[str, Any] | None = None
+    if mode == "session" and era == LEGACY and first.handshake == "runner":
+        # A legacy connection starts with initialize; the runner waits for its answer,
+        # then sends notifications/initialized. Nothing else may come first.
+        rid = f"pc-init-{derive(seed, unit, 'handshake')}"
+        handshake = {
+            "id": rid,
+            "protocol_version": revision,
+            "initialize_b64": b64(initialize_frame(rid, revision)),
+            "initialized_b64": b64(INITIALIZED),
+        }
+        steps.append({"kind": "handshake", "deadline_ms": target.startup_ms})
+
     if mode == "session" and first.start_sentinel:
         add_sentinel("start", target.startup_ms)
 
     for window in windows:
         case = window.case
-        values = window_values(seed, window.label, fault_trigger, root_abs)
+        values = window_values(seed, window.label, fault_trigger, root_abs, revision)
         first_frame = len(frames)
         first_sentinel = len(sentinels)
         if window.frames is None:
@@ -170,17 +219,18 @@ def resolve(
             if not any(step["kind"] == "sentinel" for step in steps):
                 # Nothing has proved the target is up yet: it may still be starting.
                 deadline = max(deadline, target.startup_ms)
-            frames.append(
-                {
-                    "index": index,
-                    "step": len(steps),
-                    "window": window.label,
-                    "b64": b64(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
-                    "deadline_ms": deadline,
-                    "delay_ms": spec.delay_ms,
-                }
-            )
+            doc: dict[str, Any] = {
+                "index": index,
+                "step": len(steps),
+                "window": window.label,
+                "b64": b64(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "deadline_ms": deadline,
+                "delay_ms": spec.delay_ms,
+            }
+            if spec.sync == "response":
+                doc["await_id"] = response_id(case.responses, position)
+            frames.append(doc)
             steps.append({"kind": "frame", "frame": index})
             if case.fault == "exit" and b"${FAULT}" in spec.template:
                 upstream_dead = True
@@ -241,7 +291,7 @@ def resolve(
         gateway_fault = {"kind": first.fault, "trigger": fault_trigger}
 
     kinds = {w.case.kind for w in windows}
-    return {
+    resolved: dict[str, Any] = {
         "schema": SCHEMA_RESOLVED,
         "case_id": unit,
         "title": first.title if not batch else f"batch of {len(windows)} windows",
@@ -250,7 +300,7 @@ def resolve(
         "mode": mode,
         "policy": first.policy,
         "seed": seed,
-        "protocol_version": PROTOCOL_VERSION,
+        "protocol_version": revision,
         "target": {
             "id": target.id,
             "sha256": target.sha256,
@@ -286,3 +336,6 @@ def resolve(
             "launch_policy": first.launch["policy"] if first.launch else None,
         },
     }
+    if handshake is not None:
+        resolved["handshake"] = handshake
+    return resolved

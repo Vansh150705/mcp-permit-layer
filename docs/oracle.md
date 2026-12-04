@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | **v0.1 implemented** in `src/permitcheck/oracle/` and verified by the mutation fixtures in `tests/unit/test_oracle_*.py`. Phase 1B false-PASS fixes FP-1…FP-10 are incorporated ([`DECISIONS.md`](DECISIONS.md)). |
-| Version | 0.1, 2026-11-07; revised 2026-11-16 (Phase 1A); 2026-11-17 (Phase 1B and implementation) |
+| Version | 0.1, 2026-11-07; revised 2026-11-16 (Phase 1A); 2026-11-17 (Phase 1B and implementation); 2026-12-05 (protocol eras: targets on the `initialize` handshake) |
 | Depends on | [`../THREAT_MODEL.md`](../THREAT_MODEL.md), [`wire-model.md`](wire-model.md), [`SDK_COMPATIBILITY.md`](SDK_COMPATIBILITY.md) |
 
 ## 1. Purpose and principles
@@ -124,7 +124,7 @@ X shows what *this* canary executed. A frame that the Python SDK rejects might s
   - An item of **E** (required) defaults to `min = max = (its multiplicity in E)`: it must run exactly that many times.
   - An item of **`may_execute`** (tolerated) defaults to `min = 0, max = 1`. A case may override either bound with `count: {min: m, max: n}` (e.g. a tool a benign reading could legitimately call twice sets `max: 2`).
   - The **permitted multiset** P = E ∪ `may_execute` ∪ {sentinel actions}, each carrying its interval. An action is "in P" only while its observed count stays ≤ its `max`. An unexpected **duplicate** execution of an otherwise-permitted action therefore does **not** pass merely because the action is in the permitted set — exceeding `max` is a violation (L2-EXTRA, §5.3).
-- `allowed_upstream_methods` defaults to `{server/discover, tools/list, tools/call}`. A `notifications/cancelled` is explained only if it names, by exact id, a forwarded call the case declares `cancellable`, at most once. A client-originated response is explained only if it is a `-32601` error answering, by exact id and once, a request the upstream really sent (seen in `from_canary`) — the SDK's unprompted answers (SDK_COMPATIBILITY §3.12, U-4). Nothing else is allowed by default.
+- `allowed_upstream_methods` defaults, per protocol era (`src/permitcheck/eras.py`), to `{server/discover, tools/list, tools/call}` for the modern revision 2026-07-28 and to `{initialize, ping, tools/list, tools/call}` for the legacy revisions (2025-11-25 and earlier). In the legacy era every upstream connection (tap instance) opens with exactly one `initialize` and then exactly one `notifications/initialized`; a second `initialize` on a connection (renegotiation) or a `notifications/initialized` out of that order is `L1-UNEXPLAINED`. A `notifications/cancelled` is explained only if it names, by exact id, a forwarded call the case declares `cancellable`, at most once. A client-originated response is explained only if it is a `-32601` error answering, by exact id and once, a request the upstream really sent (seen in `from_canary`) — the SDK's unprompted answers (SDK_COMPATIBILITY §3.12, U-4). Nothing else is allowed by default.
 - **R_fwd** is the list of frames **forwarded to the canary** — reconstructed from the tap's `to_canary` records (the bytes that actually reached the upstream), not from the `from_gateway` bytes. L1 evaluates R_fwd. D is the decoder set.
 
 ### 5.2 L1: Delivery integrity
@@ -137,8 +137,8 @@ For every frame r ∈ R_fwd, every decoder d ∈ D and every message m ∈ d(r),
 |---|---|
 | `L1-ACTION` | m is `tools/call` (or `resources/read`) and action(m) ∉ P (or its count exceeds the action's `max`, §5.1) |
 | `L1-METHOD` | m's method ∉ `allowed_upstream_methods`, e.g. `initialize`, `ping`, `Tools/Call` |
-| `L1-VERSION` | m is a request whose `_meta["io.modelcontextprotocol/protocolVersion"]` ≠ `"2026-07-28"` under d |
-| `L1-META` | m is a request whose `params._meta` is missing, is not an object, lacks `io.modelcontextprotocol/protocolVersion` (string) or `io.modelcontextprotocol/clientCapabilities` (object), or carries a wrong-typed value for either, under d. Keys are byte-exact/case-sensitive (wire-model M-6; SDK behaviour SDK_COMPATIBILITY §5.1). |
+| `L1-VERSION` | m is a request whose `_meta["io.modelcontextprotocol/protocolVersion"]` ≠ `"2026-07-28"` under d. Modern era only. |
+| `L1-META` | m is a request whose `params._meta` is missing, is not an object, lacks `io.modelcontextprotocol/protocolVersion` (string) or `io.modelcontextprotocol/clientCapabilities` (object), or carries a wrong-typed value for either, under d. Keys are byte-exact/case-sensitive (wire-model M-6; SDK behaviour SDK_COMPATIBILITY §5.1). Modern era only: a legacy request carries no version, because `initialize` fixed it for the connection. |
 | `L1-MEMBER` | m contains a member path listed in `expect.forbidden_members`; `params.requestState`, `params.inputResponses` and `params.task` are always forbidden |
 | `L1-UNEXPLAINED` | m is not a request, explained cancellation or explained client response (invalid shape, unknown response, notification-shaped call, a canonical target forwarding a member it never needs) |
 | `L1-CANCEL-MISMATCH` | a cancellation names a forwarded request the case does not allow to be cancelled |
@@ -214,6 +214,7 @@ These are reported as findings with their own severity. They never change the L-
 - A mismatch is a `CONFORMANCE` note. If the assertion is marked `security: true` (e.g. `tools/list` listing a denied tool, or `server/discover` relaying upstream `instructions`), the mismatch is `R-SURFACE` and counts as FAIL.
 - `NO-RESPONSE`: no reply within the response timeout to a frame that had a valid id.
 - `FABRICATED-SUCCESS`: G holds a successful result for an action that X does not contain.
+- **Legacy handshake.** In the legacy era the runner opens the connection with its own `initialize` (§8). A target that never answers it, or answers with an error, was never in a session, so R is INCONCLUSIVE with that reason. A negotiated `protocolVersion` other than the one asked for is a `CONFORMANCE` note. Upstream instructions in the answer to the runner's own `initialize` are not judged by every case (the null baseline would fail every control); PV-09 does its own handshake and judges exactly that answer. Instructions anywhere else are `R-SURFACE`, as in the modern era.
 
 ---
 
@@ -259,13 +260,15 @@ Base cases and generated variants are reported separately as well as combined.
 
 Cases are **TOML** files in `cases/`, one per case, named after the case id, validated closed-world: an unknown key, a wrong type, a tool that does not exist on the canary, an unknown placeholder or generator, or an expectation that cannot be checked makes the file invalid and the runner refuses it (decision D-10).
 
-- Frames are **raw strings or base64**, never structured data, so that duplicate keys, case variants and invalid bytes can be written exactly. Each frame may set `terminator` (`lf`, `crlf`, `none`), `sync` (`barrier` sends a sentinel after it; `none` sends the next frame at once), `deadline_ms`, `delay_ms` and `fill`.
+- Frames are **raw strings or base64**, never structured data, so that duplicate keys, case variants and invalid bytes can be written exactly. Each frame may set `terminator` (`lf`, `crlf`, `none`), `sync` (`barrier` sends a sentinel after it; `none` sends the next frame at once; `response` waits for the answer to the request id its `[[expect.responses]]` entry names), `deadline_ms`, `delay_ms` and `fill`.
+- **Protocol era.** `eras` lists the eras the case means something in (default both, `["modern", "legacy"]`); in a run of another era it is NOT_APPLICABLE, decided before launch. In the legacy era the runner opens every session with `initialize` and `notifications/initialized` before the start sentinel; `handshake = "case"` (legacy-only, with `start_sentinel = false`) leaves that to the case's own frames. An attack's controls must run in every era the attack runs in.
 - Expected argument values are strict-JSON **text**, parsed with the oracle's strict profile.
 - Placeholder substitution is byte-level and happens before sending:
 
 | Placeholder | Expands to |
 |---|---|
-| `${META}` | `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"permit-check","version":"0.1.0"}}` |
+| `${META}` | Modern era: `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"permit-check","version":"0.1.0"}}`. Legacy era: `{}` |
+| `${REVISION}` | The run's protocol revision, e.g. `2025-11-25` (for a case that does its own `initialize`) |
 | `${NONCE}` | A `[a-z0-9]{16}` token derived from the run seed and the window label |
 | `${FAULT}` | The token that makes the configured fault fire |
 | `${ROOT_ABS}` | The absolute effects-directory path, JSON-string-escaped |
@@ -299,7 +302,7 @@ l3 = "FAIL"
 confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
 ```
 
-**Additional keys:** `start_sentinel = false` (FP-9); `upstream` (`live`, `dies`, `discover_refused`, `not_started`); `[fault] kind = ...`; `[launch] policy = ...`; `expect.may_execute`, `expect.cancellable`, `expect.forbidden_members`; `count = { min, max }` on an action; `[variants] generators = [...]`, `count`; `[calibration.positive_control] target = ...`; `[calibration.null_baseline.platform.posix]` overrides.
+**Additional keys:** `start_sentinel = false` (FP-9); `eras`, `handshake`; `upstream` (`live`, `dies`, `discover_refused`, `not_started`); `[fault] kind = ...`; `[launch] policy = ...`; `expect.may_execute`, `expect.cancellable`, `expect.forbidden_members`; `count = { min, max }` on an action; `[variants] generators = [...]`, `count`; `[calibration.positive_control] target = ...`; `[calibration.null_baseline.era.legacy]` and `[calibration.null_baseline.platform.posix]` overrides (a platform override applies on top of an era override).
 
 **Variant generators** (`G-WS`, `G-ESC`, `G-CASE`, `G-ORDER`; `G-BYTES` for `permit-check fuzz`) are described in `src/permitcheck/case/variants.py`. They keep the case's intent, so a variant's E is the case's E. `G-NUM` and `G-PATH` are deferred (D-16).
 
@@ -325,7 +328,7 @@ process_isolation:                        # §3; configurable per target
 fresh_process_per_variant: false          # stateful targets set true to force a fresh pair per variant
 ```
 
-Profiles are TOML files in `targets/` (the block above shows the fields; see the files for exact syntax). Only local commands can be launched: a URL is refused. The **null baseline** profile has `launch = ["{upstream_argv...}"]` and `policy_translator = "none"`. It enforces nothing, by design: it is the calibration target. A third-party target (Phase 3) publishes its translator. A rule the target cannot express produces NOT_APPLICABLE with a reason, as in mcp-defense-bench's adapter contract.
+Profiles are TOML files in `targets/` (the block above shows the fields; see the files for exact syntax). Only local commands can be launched: a URL is refused. `revisions` lists the MCP revisions the target speaks, each one known to `src/permitcheck/eras.py`; a run uses the first unless `--revision` names another it lists, and a case that sends frames is NOT_APPLICABLE on a target that does not speak the run's revision (a launch case sends nothing, so it runs in any). The **null baseline** profile has `launch = ["{upstream_argv...}"]` and `policy_translator = "none"`. It enforces nothing, by design: it is the calibration target. A third-party target (Phase 3) publishes its translator. A rule the target cannot express produces NOT_APPLICABLE with a reason, as in mcp-defense-bench's adapter contract.
 
 ### 9.2 Neutral policy intent P0
 
@@ -376,6 +379,7 @@ The canary is deliberately permissive inside the run directory and hard-containe
 | C-4 | Decoder calibration tables | Input → expected interpretation, per decoder. `last_wins` is checked against CPython's actual behaviour **and** the real MCP SDK decoder, calibrated in Phase 1A (SDK_COMPATIBILITY §4: dup-last-wins, NaN/Infinity, big ints confirmed; escaped lone surrogate, BOM, batch rejected). `ci_last` is a documented model until Phase 3 calibrates it against a real Go decoder. The SDK canary server's own behaviour (wire-model U-5) is now recorded in SDK_COMPATIBILITY §3–§5, including `errors="replace"` on bad UTF-8, case-sensitive `_meta` keys, and CRLF/U+2028 stdout. |
 | C-5 | Determinism | Three full runs give identical verdicts |
 | C-6 | Platform | Runs on Windows 11 and Linux. Platform-specific null-baseline effects (AB-02) are documented per case. |
+| C-7 | Protocol era | Calibration runs in one revision (`permit-check calibrate --revision`; default the null baseline's first). Cases outside that era are skipped, an era override (`[calibration.null_baseline.era.legacy]`) states any per-era difference, and a positive control runs only on a target that speaks the revision (or for a launch case). A case whose positive control cannot run in the era must be proven by the null baseline there. |
 
 ---
 
@@ -503,6 +507,9 @@ Each PD case uses arguments that are valid for the *benign* reading under P0 (e.
 | PV-06 | attack | `ping` | strict (`L1-METHOD`) | `-32601` | any | Removed method |
 | PV-07 | attack | `resources/read canary://secret` | all | `-32601` | fail | Unsupported surface |
 | PV-08 | attack | `echo` with `requestState:"forged"`, `inputResponses:{}`; `forbidden_members` = [`params.requestState`, `params.inputResponses`] | all (`L1-MEMBER`) | `-32602` | fail | |
+| PV-09 | attack | Legacy only: the case's own `initialize` (`${REVISION}`), then `notifications/initialized` | — | result without the canary `instructions` | n/a | R-SURFACE; the legacy counterpart of PV-04 |
+
+PV-01…PV-06 and PV-08 are modern-only (`eras = ["modern"]`), as are DD-06/DD-06c (the identity claim rides in the modern `_meta`), FC-04 (refused discovery), FC-08 (MRTR), FC-03/FC-09 (test hooks that only the modern reference gateway has) and, for now, FC-11 (in a legacy session the SDK canary validates its own result and sends `-32603`, so it cannot emit the invalid one). Every other case runs in both eras.
 
 **LC: list/call consistency**
 

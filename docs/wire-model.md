@@ -36,9 +36,14 @@ flowchart LR
 | Methods served | `server/discover` (answered locally), `tools/list`, `tools/call` | `server/discover` (probe), `tools/list`, `tools/call` |
 | Notifications accepted | `notifications/cancelled` | — |
 
+This scope is the reference gateway's. The `permit-check` harness also tests
+targets that speak a legacy revision (the `initialize` handshake, 2025-11-25 and
+earlier) in their own era; how the oracle judges that traffic is in oracle §5.1,
+§5.2 and §8.
+
 **Explicitly out of scope for v0.1, and rejected rather than ignored:**
 - Streamable HTTP and the authorization framework.
-- Legacy and dual-era serving (`initialize`).
+- Legacy and dual-era serving (`initialize`) by the reference gateway.
 - MRTR (`input_required`, `inputResponses`, `requestState`).
 - `resources/*`, `prompts/*`, `completion/complete`, `subscriptions/listen`.
 - Logging and progress relay.

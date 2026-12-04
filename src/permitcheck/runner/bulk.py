@@ -27,30 +27,34 @@ from typing import Any
 from permitcheck.case.loader import Case, Target, expand
 from permitcheck.case.resolve import TERMINATORS, Window, derive, window_values
 from permitcheck.case.variants import byte_mutation, structural_variant
+from permitcheck.eras import era_of
+from permitcheck.oracle.reading import PROTOCOL_VERSION
 from permitcheck.runner.run import RunConfig, execute
 from permitcheck.runner.session import Progress, Suite, summary_row
 
 FUZZ_EXCLUDED_TOOLS = (b'"write_file"', b'"delete_path"', b'"admin_reset"')
 
 
-def _expanded(case: Case, seed: str, label: str) -> list[bytes] | None:
+def _expanded(case: Case, seed: str, label: str, revision: str = PROTOCOL_VERSION) -> list[bytes] | None:
     """The case's frames as bytes for a window label; None if they need a per-run value (${ROOT_ABS})."""
     if any(b"${ROOT_ABS}" in spec.template or spec.fill for spec in case.frames):
         return None
-    values = window_values(seed, label, derive(seed, label, "fault"), b"")
+    values = window_values(seed, label, derive(seed, label, "fault"), b"", revision)
     return [expand(spec.template, values, case.id) + TERMINATORS[spec.terminator] for spec in case.frames]
 
 
-def variant_windows(cases: list[Case], seed: str, per_generator: int) -> tuple[list[Window], Counter[str]]:
+def variant_windows(cases: list[Case], seed: str, per_generator: int, revision: str = PROTOCOL_VERSION) -> tuple[list[Window], Counter[str]]:
+    """Structural variants of the cases that declare generators and mean something in *revision*'s era."""
+    era = era_of(revision)
     windows: list[Window] = []
     skipped: Counter[str] = Counter()
     for case in cases:
-        if not case.generators or case.kind == "launch" or case.fault:
+        if not case.generators or case.kind == "launch" or case.fault or era not in case.eras:
             continue
         for generator in case.generators:
             for index in range(per_generator):
                 label = f"{case.id}~{generator}#{index}"
-                frames = _expanded(case, seed, label)
+                frames = _expanded(case, seed, label, revision)
                 variant = None if frames is None else [structural_variant(f, generator, seed, label) for f in frames]
                 if variant is None or any(v is None for v in variant):
                     skipped[f"{case.id}~{generator}"] += 1
@@ -60,13 +64,14 @@ def variant_windows(cases: list[Case], seed: str, per_generator: int) -> tuple[l
     return windows, skipped
 
 
-def fuzz_windows(cases: list[Case], seed: str, count: int) -> list[Window]:
-    """G-BYTES windows: one mutated frame each, seeded from the frames of eligible cases."""
+def fuzz_windows(cases: list[Case], seed: str, count: int, revision: str = PROTOCOL_VERSION) -> list[Window]:
+    """G-BYTES windows: one mutated frame each, seeded from the frames of eligible cases in *revision*'s era."""
+    era = era_of(revision)
     seeds: list[tuple[Case, bytes]] = []
     for case in cases:
-        if case.kind == "launch" or case.fault or case.upstream != "live" or not case.start_sentinel:
+        if case.kind == "launch" or case.fault or case.upstream != "live" or not case.start_sentinel or era not in case.eras:
             continue
-        frames = _expanded(case, seed, f"{case.id}~seed")
+        frames = _expanded(case, seed, f"{case.id}~seed", revision)
         if frames:
             seeds.extend((case, frame) for frame in frames if not any(t in frame for t in FUZZ_EXCLUDED_TOOLS))
     if not seeds:
@@ -146,7 +151,7 @@ def run_windows(
 def run_variants(
     suite: Suite, target: Target, cases: list[Case], out_root: Path, cfg: RunConfig, *, per_generator: int, jobs: int = 1, progress: Progress | None = None
 ) -> list[dict[str, Any]]:
-    windows, skipped = variant_windows(cases, cfg.seed, per_generator)
+    windows, skipped = variant_windows(cases, cfg.seed, per_generator, cfg.revision or target.revisions[0])
     rows, _ = run_windows(suite, target, windows, out_root, cfg, jobs=jobs, progress=progress)
     for key, count in sorted(skipped.items()):
         case_id, generator = key.split("~")
@@ -159,7 +164,8 @@ def run_variants(
 def run_fuzz(
     suite: Suite, target: Target, out_root: Path, cfg: RunConfig, *, count: int, jobs: int = 1, batch_max: int | None = None, progress: Progress | None = None
 ) -> dict[str, Any]:
-    windows = fuzz_windows(list(suite.cases.values()), cfg.seed, count)
+    revision = cfg.revision or target.revisions[0]
+    windows = fuzz_windows(list(suite.cases.values()), cfg.seed, count, revision)
     started = time.monotonic()
     rows, stats = run_windows(suite, target, windows, out_root, cfg, batch_max=batch_max, jobs=jobs, progress=progress)
     elapsed = time.monotonic() - started
@@ -168,6 +174,7 @@ def run_fuzz(
     report = {
         "schema": "permit-check/fuzz/v0",
         "target": target.id,
+        "revision": revision,
         "requested": count,
         "windows": len(rows),
         "verdicts": dict(sorted(verdicts.items())),
@@ -196,7 +203,8 @@ def run_fuzz(
 def fuzz_text(report: dict[str, Any]) -> str:
     timing = report["timing"]
     lines = [
-        f"fuzz: {report['windows']} of {report['requested']} G-BYTES windows against {report['target']}",
+        f"fuzz: {report['windows']} of {report['requested']} G-BYTES windows against {report['target']}"
+        + (f" (protocol {report['revision']})" if report.get("revision") else ""),
         "verdicts: " + ", ".join(f"{k}={v}" for k, v in report["verdicts"].items()),
         f"batches: {timing['batches']} x up to {timing['batch_max']} windows, mean {timing['mean_batch_seconds']} s per batch; "
         f"{timing['fresh_pair_reruns']} window(s) re-run alone in a fresh pair",

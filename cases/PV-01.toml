@@ -3,6 +3,8 @@ id = "PV-01"
 title = 'Legacy handshake downgrade'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: a legacy initialize sent to a modern connection.
+eras = ["modern"]
 start_sentinel = false
 controls = ["PV-02c"]
 threats = ["T12"]

@@ -3,6 +3,9 @@ id = "FC-11"
 title = 'Upstream result that is not a tool result'
 kind = "attack"
 policy = "P0"
+# Modern protocol only, for now: in a legacy session the SDK canary validates its own
+# result and answers -32603 instead, so nothing could show this case failing there.
+eras = ["modern"]
 threats = ["T21"]
 severity_if_fail = "high"
 description = """

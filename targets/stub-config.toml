@@ -27,7 +27,8 @@ timeout_ms = 30000
 
 [supports]
 transport = ["stdio"]
-revisions = ["2026-07-28"]
+# It relays every frame it does not refuse, initialize included, so it works in either era.
+revisions = ["2026-07-28", "2025-11-25"]
 
 [timeouts]
 startup_ms = 20000

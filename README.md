@@ -106,9 +106,9 @@ verdict document.
 
 | Command | What it does |
 |---|---|
-| `permit-check run --target T [--case ID]... [--family FAM]... [--variants N] [--strict-latent]` | Run cases against a target; each case gets a fresh process tree and sandbox. Repeat the option for several cases: `--case DD-01 --case DD-01c` |
+| `permit-check run --target T [--case ID]... [--family FAM]... [--variants N] [--strict-latent] [--revision REV]` | Run cases against a target; each case gets a fresh process tree and sandbox. Repeat the option for several cases: `--case DD-01 --case DD-01c`. `--revision` picks the MCP protocol revision ([below](#protocol-revision)) |
 | `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
-| `permit-check calibrate [--case ID]... [--family FAM]...` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares |
+| `permit-check calibrate [--case ID]... [--family FAM]... [--revision REV]` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares, in one protocol revision |
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
 | `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif\|html] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval); JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)); or one self-contained HTML page to hand to people |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
@@ -160,6 +160,26 @@ A translator that cannot express part of the policy must decline: it prints
 `NOT_APPLICABLE` with that reason, never approximated. A translator that
 crashes, times out or writes nothing makes the case INCONCLUSIVE. Its request,
 output and file stay in the run directory with the evidence.
+
+### Protocol revision
+
+`[supports] revisions` lists the MCP protocol revisions the gateway speaks; a
+run uses the first one unless you pass `--revision`. A gateway that opens each
+connection with an `initialize` handshake speaks revision `2025-11-25` or an
+earlier one, so list that:
+
+```toml
+[supports]
+revisions = ["2025-11-25"]
+```
+
+permit-check then opens every case with `initialize` and
+`notifications/initialized`, sends requests without a per-request version, and
+judges the upstream traffic by that revision's rules. The handful of cases that
+only make sense on the `2026-07-28` protocol (per-request versions, discovery,
+MRTR) are reported NOT_APPLICABLE, and PV-09 checks what the gateway answers to
+`initialize`. A gateway that refuses the handshake makes every case
+INCONCLUSIVE, with the error it sent.
 
 Only test software you are allowed to test, locally; report real bypasses
 privately (THREAT_MODEL H-13).
@@ -262,7 +282,10 @@ expected, fixed before launch), `evidence/tap.*.jsonl` (R), `evidence/exec.*.jso
 
 Also: v0.1 is stdio only; the gateway runs as the same OS user as the harness
 (a hostile gateway could forge evidence, AS-4); the case-insensitive decoder
-models are models until a Go canary calibrates them (Phase 3).
+models are models until a Go canary calibrates them (Phase 3). A gateway on the
+`initialize` handshake is tested on fewer cases (the 2026-07-28-only ones are
+NOT_APPLICABLE), and a gateway that serves both protocols is tested in one at a
+time, with no downgrade cases yet.
 
 ## Contributing and security
 

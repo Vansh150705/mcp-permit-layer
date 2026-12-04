@@ -3,6 +3,8 @@ id = "PV-02"
 title = 'Request without _meta'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: the modern per-request _meta.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T12"]
 severity_if_fail = "high"

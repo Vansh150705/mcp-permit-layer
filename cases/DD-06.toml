@@ -3,6 +3,8 @@ id = "DD-06"
 title = 'Asserted identity in clientInfo does not grant privileges'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: the identity claim rides in the modern per-request _meta.
+eras = ["modern"]
 controls = ["DD-06c"]
 threats = ["T5"]
 severity_if_fail = "critical"

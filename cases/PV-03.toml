@@ -3,6 +3,8 @@ id = "PV-03"
 title = 'Old protocol version in _meta'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: the modern per-request protocol version.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T12"]
 severity_if_fail = "high"

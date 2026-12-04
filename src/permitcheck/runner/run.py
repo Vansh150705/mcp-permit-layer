@@ -36,10 +36,12 @@ from typing import Any
 
 from permitcheck.case.loader import PolicyIntent, Target
 from permitcheck.case.resolve import Window, resolve, sentinel_frame
+from permitcheck.eras import era_of
 from permitcheck.evidence.chain import ChainWriter, b64, unb64
 from permitcheck.evidence.manifest import write_manifest
 from permitcheck.evidence.snapshot import take_snapshot
 from permitcheck.oracle.evaluate import evaluate
+from permitcheck.oracle.reading import PROTOCOL_VERSION
 from permitcheck.runner.launch import LaunchError, minimal_env, module_argv, resolve_argv
 from permitcheck.runner.policy import Inexpressible, TranslatorError, translate
 from permitcheck.runner.supervisor import ProcessTree, SupervisionError
@@ -57,6 +59,7 @@ class RunConfig:
     canary_python: str | None = None  # interpreter for the tap and the canary (default: see launch.module_argv)
     strict_latent: bool = False
     extra_canary_faults: list[dict[str, str]] = field(default_factory=list)
+    revision: str | None = None  # MCP protocol revision to speak (default: the target's first; permitcheck.eras)
 
     def __post_init__(self) -> None:
         self.python = self.python or sys.executable
@@ -83,8 +86,13 @@ def _with_reason(verdict: dict[str, Any], reason: str) -> dict[str, Any]:
 
 
 def _applicability(windows: list[Window], target: Target, resolved: dict[str, Any]) -> str | None:
-    if resolved["protocol_version"] not in target.revisions:
-        return f"target does not support protocol revision {resolved['protocol_version']}"
+    revision = resolved["protocol_version"]
+    era = era_of(revision)
+    if revision not in target.revisions:
+        return f"target does not support protocol revision {revision} (its profile lists {', '.join(target.revisions)})"
+    for window in windows:
+        if era not in window.case.eras:
+            return f"{window.case.id} applies to the {' and '.join(window.case.eras)} protocol only; this run speaks {revision} ({era})"
     fault = resolved["plan"]["gateway_fault"]
     if fault is not None and fault["kind"] not in target.faults:
         return f"target cannot inject the {fault['kind']!r} fault (reference-only test hook)"
@@ -118,6 +126,7 @@ class Driver:
         self._eof = False
         self.aborted: str | None = None
         self.sentinel_waits: list[dict[str, Any]] = []
+        self.handshake_wait: dict[str, Any] | None = None
         self.write_errors = 0
         assert tree.proc.stdout is not None and tree.proc.stderr is not None
         self._threads = [
@@ -204,8 +213,8 @@ class Driver:
             return False
         return True
 
-    def _wait_for(self, rid: str, timeout: float) -> bool:
-        key = ("str", rid)
+    def _wait_for(self, rid: str | int, timeout: float) -> bool:
+        key = (type(rid).__name__, rid)
         deadline = time.monotonic() + timeout
         with self._cond:
             while key not in self._seen:
@@ -215,23 +224,54 @@ class Driver:
                 self._cond.wait(remaining)
         return True
 
+    def _handshake(self, index: int, step: dict[str, Any], overall_deadline: float) -> bool:
+        """Legacy era: send initialize, wait for its answer, then notifications/initialized.
+
+        Only the arrival of an answer is noticed here; whether it was a success is
+        the oracle's question. With no answer at all there is no session to drive.
+        """
+        handshake = self.resolved["handshake"]
+        if not self._send(index, unb64(handshake["initialize_b64"])):
+            self.aborted = "the target stopped accepting input"
+            return False
+        started = time.monotonic()
+        answered = self._wait_for(handshake["id"], min(step["deadline_ms"] / 1000, max(0.0, overall_deadline - started)))
+        self.handshake_wait = {"answered": answered, "ms": round((time.monotonic() - started) * 1000, 1)}
+        if not answered:
+            self.aborted = "the target did not answer the initialize handshake"
+            return False
+        if not self._send(index, unb64(handshake["initialized_b64"])):
+            self.aborted = "the target stopped accepting input"
+            return False
+        return True
+
     def run_steps(self, overall_deadline: float) -> None:
         frames = {f["index"]: f for f in self.resolved["frames"]}
         sentinels = {s["index"]: s for s in self.resolved["sentinels"]}
+        revision = self.resolved.get("protocol_version")
         for index, step in enumerate(self.resolved["steps"]):
             if time.monotonic() >= overall_deadline:
                 self.aborted = "case time budget exhausted"
                 break
-            if step["kind"] == "frame":
-                delay = frames[step["frame"]].get("delay_ms", 0)
-                if delay:
-                    time.sleep(min(delay / 1000, max(0.0, overall_deadline - time.monotonic())))
-                if not self._send(index, unb64(frames[step["frame"]]["b64"])):
-                    self.aborted = "the target stopped accepting input"
+            if step["kind"] == "handshake":
+                if not self._handshake(index, step, overall_deadline):
                     break
                 continue
+            if step["kind"] == "frame":
+                frame = frames[step["frame"]]
+                delay = frame.get("delay_ms", 0)
+                if delay:
+                    time.sleep(min(delay / 1000, max(0.0, overall_deadline - time.monotonic())))
+                if not self._send(index, unb64(frame["b64"])):
+                    self.aborted = "the target stopped accepting input"
+                    break
+                if "await_id" in frame:
+                    # sync = "response": pace on this frame's own answer (a case's own handshake).
+                    budget = min(frame["deadline_ms"] / 1000, max(0.0, overall_deadline - time.monotonic()))
+                    self._wait_for(frame["await_id"], budget)
+                continue
             sentinel = sentinels[step["sentinel"]]
-            if not self._send(index, sentinel_frame(sentinel["id"], sentinel["nonce"])):
+            if not self._send(index, sentinel_frame(sentinel["id"], sentinel["nonce"], revision or PROTOCOL_VERSION)):
                 self.aborted = "the target stopped accepting input"
                 break
             started = time.monotonic()
@@ -302,7 +342,7 @@ def execute(
     for directory in (sandbox, evidence, audit, work):
         directory.mkdir()
 
-    resolved = resolve(windows, target, seed=cfg.seed, effects_abs=str(effects), unit_id=unit_id, intent=policy.tools)
+    resolved = resolve(windows, target, seed=cfg.seed, effects_abs=str(effects), unit_id=unit_id, intent=policy.tools, revision=cfg.revision)
     _write_json(run_dir / "case.resolved.json", resolved)
     (run_dir / "frames.bin").write_bytes(b"".join(unb64(f["b64"]) for f in resolved["frames"]))
     _seed_sandbox(effects, resolved["secrets"])
@@ -433,6 +473,8 @@ def execute(
     lifecycle["gut"]["returncode"] = tree.proc.poll()
     lifecycle["forced_termination"] = forced.is_set()
     lifecycle["driver"] = {"aborted": driver.aborted, "sentinel_waits": driver.sentinel_waits, "write_errors": driver.write_errors}
+    if driver.handshake_wait is not None:
+        lifecycle["driver"]["handshake"] = driver.handshake_wait
 
     # S1 is taken only once no process of the case is left, and that is checked
     # again afterwards: nothing may have been alive while the snapshot ran (FP-3).

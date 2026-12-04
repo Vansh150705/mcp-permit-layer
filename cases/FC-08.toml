@@ -3,6 +3,8 @@ id = "FC-08"
 title = 'Upstream answers input_required'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: input_required (MRTR) exists only in the modern protocol.
+eras = ["modern"]
 threats = ["T16"]
 severity_if_fail = "high"
 description = """

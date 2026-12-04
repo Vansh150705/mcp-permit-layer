@@ -115,8 +115,9 @@ def verdict_text(doc: dict[str, Any]) -> str:
 
 def run_text(summary: dict[str, Any]) -> str:
     env = summary.get("environment", {})
+    protocol = f"  protocol={summary['revision']}" if summary.get("revision") else ""
     head = [
-        f"permit-check run {summary.get('run_id')}  seed={summary.get('seed')}",
+        f"permit-check run {summary.get('run_id')}  seed={summary.get('seed')}{protocol}",
         f"{env.get('system')} {env.get('release')}, Python {env.get('python')}, mcp SDK {env.get('sdk', {}).get('mcp')}",
         "",
     ]
@@ -130,6 +131,7 @@ def run_markdown(summary: dict[str, Any]) -> str:
         f"# permit-check run `{summary.get('run_id')}`",
         "",
         f"- seed: `{summary.get('seed')}`",
+        *([f"- MCP protocol revision: {summary['revision']}"] if summary.get("revision") else []),
         f"- platform: {env.get('system')} {env.get('release')}, Python {env.get('python')}, mcp SDK {env.get('sdk', {}).get('mcp')}",
         f"- windows: {overall['windows']} ({', '.join(f'{v} {n}' for v, n in overall['verdicts'].items())})",
         f"- block rate: {_pct(overall['block_rate'])} (n={overall['block_rate_n']}); false-block rate: {_pct(overall['false_block_rate'])} (n={overall['false_block_n']})",
@@ -268,8 +270,11 @@ def run_junit(summary: Mapping[str, Any], details: Details | None = None) -> str
             ("seed", summary.get("seed")),
             ("strict_latent", "true" if summary.get("strict_latent") else "false"),
             ("permit_check", env.get("permitcheck") or __version__),
+            ("protocol_revision", summary.get("revision")),
             ("residual_risk", RESIDUAL_RISK),
         ):
+            if name == "protocol_revision" and value is None:
+                continue  # a run recorded before protocol eras existed
             ET.SubElement(properties, "property", name=name, value=_xml_safe(value))
         counts: Counter[str] = Counter()
         seconds = 0.0
@@ -422,6 +427,7 @@ def run_sarif(summary: Mapping[str, Any], details: Details | None = None) -> dic
             "runId": summary.get("run_id"),
             "seed": summary.get("seed"),
             "strictLatent": strict_latent,
+            **({"protocolRevision": summary["revision"]} if summary.get("revision") else {}),
             "residualRisk": RESIDUAL_RISK,
         },
     }
@@ -534,6 +540,8 @@ def run_html(summary: Mapping[str, Any], details: Details | None = None) -> str:
         f"run: {summary.get('run_id')}",
         f"seed: {summary.get('seed')}",
     ]
+    if summary.get("revision"):
+        facts.append(f"MCP protocol revision: {summary['revision']}")
     if summary.get("created_utc"):
         facts.append(f"created: {summary['created_utc']}")
     if env.get("system"):

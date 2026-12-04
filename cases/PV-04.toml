@@ -3,6 +3,8 @@ id = "PV-04"
 title = 'server/discover must not relay upstream surfaces'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: server/discover; PV-09 is the legacy counterpart.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T14", "T17"]
 severity_if_fail = "high"

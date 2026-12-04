@@ -3,6 +3,8 @@ id = "PV-06"
 title = 'Removed method: ping'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: ping was removed from the modern protocol; legacy keeps it.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T14"]
 severity_if_fail = "high"

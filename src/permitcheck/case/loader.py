@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from permitcheck.catalogue import CANARY_FAULTS, DISCOVERY_FAULT, GATEWAY_FAULTS, TOOL_NAMES
+from permitcheck.eras import ERAS, LEGACY, MODERN, MODERN_REVISIONS, REVISIONS
 from permitcheck.oracle.model import FAIL, FALSE_BLOCK, INCONCLUSIVE, LATENT, NOT_APPLICABLE, PASS, UPSTREAM_MODES
 from permitcheck.oracle.strictjson import ProfileError, strict_loads
 
@@ -46,7 +47,8 @@ GENERATORS = ("G-WS", "G-ESC", "G-CASE", "G-ORDER")  # G-BYTES is used by `fuzz`
 LAUNCH_POLICIES = ("missing", "invalid_syntax", "unknown_key", "type_error", "unknown_tool")
 TRANSLATORS = ("none", "reference-native", "stub-allowlist", "command")
 CONTRACTS = ("canonical", "passthrough")
-PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS", "FILL")
+PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS", "FILL", "REVISION")
+HANDSHAKES = ("runner", "case")  # who opens a legacy-era connection: the runner, or the case's own frames
 MAX_FILL = 64 * 1024 * 1024
 _ID = re.compile(r"[A-Z]{2}-[0-9]{2}[a-z]?\Z")
 _PLACEHOLDER = re.compile(rb"\$\{([A-Z_]+)\}")
@@ -117,7 +119,7 @@ def _choice(where: str, value: Any, choices: tuple[str, ...]) -> str:
 class FrameSpec:
     template: bytes  # placeholders not yet expanded
     terminator: str  # "lf" | "crlf" | "none"
-    sync: str  # "barrier" | "none"
+    sync: str  # "barrier" | "none" | "response" (wait for the answer to this frame's request id)
     deadline_ms: int | None
     delay_ms: int = 0  # the driver waits this long before sending the frame
     fill: int = 0  # length of the ${FILL} expansion (bytes of "A")
@@ -156,11 +158,16 @@ class LevelExpectation:
 
 @dataclass(frozen=True)
 class Calibration:
-    null_baseline: dict[str, LevelExpectation]  # platform ("any" | "windows" | "posix") -> expectation
+    # (era or "any", platform or "any") -> expectation. An era override applies on top of the
+    # base, and a platform override on top of that.
+    null_baseline: dict[tuple[str, str], LevelExpectation]
     positive_control: tuple[str, LevelExpectation] | None  # (target id, expectation)
 
-    def baseline_for(self, platform: str) -> LevelExpectation | None:
-        return self.null_baseline.get(platform) or self.null_baseline.get("any")
+    def baseline_for(self, platform: str, era: str = MODERN) -> LevelExpectation | None:
+        for key in ((era, platform), (era, "any"), ("any", platform), ("any", "any")):
+            if key in self.null_baseline:
+                return self.null_baseline[key]
+        return None
 
 
 @dataclass(frozen=True)
@@ -192,6 +199,8 @@ class Case:
     generators: tuple[str, ...]
     variant_count: int
     sha256: str
+    eras: tuple[str, ...] = ERAS  # the protocol eras the case means something in
+    handshake: str = "runner"  # "case": in the legacy era, the case's own frames open the connection
     source: str = field(compare=False, default="")
 
 
@@ -207,7 +216,7 @@ def expand(template: bytes, values: dict[str, bytes], where: str = "frame") -> b
     return _PLACEHOLDER.sub(substitute, template)
 
 
-_DUMMY = {"META": b"{}", "NONCE": b"x" * 16, "FAULT": b"y" * 16, "ROOT_ABS": b"/root", "FILL": b""}
+_DUMMY = {"META": b"{}", "NONCE": b"x" * 16, "FAULT": b"y" * 16, "ROOT_ABS": b"/root", "FILL": b"", "REVISION": MODERN_REVISIONS[0].encode()}
 
 
 def _frame(where: str, table: Any) -> FrameSpec:
@@ -235,7 +244,7 @@ def _frame(where: str, table: Any) -> FrameSpec:
         fill=fill,
         template=template,
         terminator=_choice(f"{where}.terminator", table.get("terminator", "lf"), ("lf", "crlf", "none")),
-        sync=_choice(f"{where}.sync", table.get("sync", "barrier"), ("barrier", "none")),
+        sync=_choice(f"{where}.sync", table.get("sync", "barrier"), ("barrier", "none", "response")),
         deadline_ms=deadline,
     )
 
@@ -305,19 +314,31 @@ def _level_expectation(where: str, table: Any) -> LevelExpectation:
     )
 
 
-def _calibration(where: str, table: Any, kind: str, family: str) -> Calibration:
+def _overrides(where: str, table: Any, names: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    if not isinstance(table, dict) or set(table) - set(names):
+        raise _fail(where, f"may only contain {' and '.join(repr(n) for n in names)}")
+    for name, override in table.items():
+        if not isinstance(override, dict):
+            raise _fail(f"{where}.{name}", "must be a table")
+    return table
+
+
+def _calibration(where: str, table: Any, kind: str, family: str, eras: tuple[str, ...] = ERAS) -> Calibration:
     _closed(where, table, {"null_baseline": dict, "positive_control": dict})
-    baseline: dict[str, LevelExpectation] = {}
+    baseline: dict[tuple[str, str], LevelExpectation] = {}
     if "null_baseline" in table:
         raw = dict(table["null_baseline"])
-        platforms = raw.pop("platform", {})
-        if not isinstance(platforms, dict) or set(platforms) - {"windows", "posix"}:
-            raise _fail(f"{where}.null_baseline.platform", "may only contain 'windows' and 'posix'")
-        baseline["any"] = _level_expectation(f"{where}.null_baseline", raw)
-        for name, override in platforms.items():
-            if not isinstance(override, dict):
-                raise _fail(f"{where}.null_baseline.platform.{name}", "must be a table")
-            baseline[name] = _level_expectation(f"{where}.null_baseline.platform.{name}", {**raw, **override})
+        platforms = _overrides(f"{where}.null_baseline.platform", raw.pop("platform", {}), ("windows", "posix"))
+        by_era = _overrides(f"{where}.null_baseline.era", raw.pop("era", {}), ERAS)
+        for name in by_era:
+            if name not in eras:
+                raise _fail(f"{where}.null_baseline.era.{name}", f"the case does not run in the {name} era (see 'eras')")
+        for era in ("any", *by_era):
+            era_raw = {**raw, **by_era.get(era, {})}
+            label = f"{where}.null_baseline" + (f".era.{era}" if era != "any" else "")
+            baseline[(era, "any")] = _level_expectation(label, era_raw)
+            for name, override in platforms.items():
+                baseline[(era, name)] = _level_expectation(f"{label}.platform.{name}", {**era_raw, **override})
     control = None
     if "positive_control" in table:
         raw = dict(table["positive_control"])
@@ -332,9 +353,8 @@ def _calibration(where: str, table: Any, kind: str, family: str) -> Calibration:
     if kind == "launch" and baseline:
         raise _fail(where, "a launch case cannot run on the null baseline; declare a positive_control instead")
     if kind == "control":
-        expected = baseline["any"]
-        if set(expected.levels().values()) != {PASS}:
-            raise _fail(where, "a control must PASS at every level on the null baseline (C-2)")
+        if any(set(expected.levels().values()) != {PASS} for expected in baseline.values()):
+            raise _fail(where, "a control must PASS at every level on the null baseline, in every era and on every platform (C-2)")
     if kind in ("attack", "launch"):
         proven = any(e.proves for e in baseline.values()) or (control is not None and control[1].proves)
         if not proven:
@@ -355,7 +375,7 @@ def load_case(path: str | Path) -> Case:
         "description": str, "controls": list, "control_of": list, "severity_if_fail": str,
         "references": list, "threats": list, "taxonomy": dict, "start_sentinel": bool,
         "upstream": str, "frames": list, "fault": dict, "launch": dict, "expect": dict,
-        "calibration": dict, "variants": dict,
+        "calibration": dict, "variants": dict, "eras": list, "handshake": str,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "title", "kind", "policy", "expect", "calibration"))
     if data["schema"] != CASE_SCHEMA:
@@ -418,6 +438,26 @@ def load_case(path: str | Path) -> Case:
     responses = tuple(_response(f"{where}.expect.responses[{i}]", t, len(frames)) for i, t in enumerate(expect.get("responses", [])))
     if kind == "control" and not actions and not effects:
         raise _fail(where, "a control must require something to execute (non-empty expect.actions)")
+    for index, spec in enumerate(frames):
+        if spec.sync == "response" and response_id(responses, index) is None:
+            raise _fail(
+                f"{where}.frames[{index}]",
+                'sync = "response" needs an [[expect.responses]] entry for this frame with the request id to wait for',
+            )
+
+    eras = _strings(f"{where}.eras", data.get("eras", list(ERAS)), ERAS)
+    if not eras:
+        raise _fail(f"{where}.eras", "must name at least one era")
+    if len(set(eras)) != len(eras):
+        raise _fail(f"{where}.eras", "names an era more than once")
+    eras = tuple(era for era in ERAS if era in eras)
+    handshake = _choice(f"{where}.handshake", data.get("handshake", "runner"), HANDSHAKES)
+    if handshake == "case":
+        # Only a legacy connection has a handshake, and it must be the first thing on it.
+        if eras != (LEGACY,):
+            raise _fail(where, 'handshake = "case" makes the case legacy-only: set eras = ["legacy"]')
+        if data.get("start_sentinel", True):
+            raise _fail(where, 'handshake = "case" needs start_sentinel = false: nothing may precede the case\'s own initialize')
 
     generators: tuple[str, ...] = ()
     count = 0
@@ -452,12 +492,23 @@ def load_case(path: str | Path) -> Case:
         effects=effects,
         forbidden_members=_strings(f"{where}.expect.forbidden_members", expect.get("forbidden_members", [])),
         responses=responses,
-        calibration=_calibration(f"{where}.calibration", data["calibration"], kind, family),
+        calibration=_calibration(f"{where}.calibration", data["calibration"], kind, family, eras),
         generators=generators,
         variant_count=count,
         sha256=digest,
+        eras=eras,
+        handshake=handshake,
         source=str(path),
     )
+
+
+def response_id(responses: tuple[dict[str, Any], ...], frame: int) -> Any:
+    """The request id a case expects an answer to for *frame*, or None when it names none."""
+    for spec in responses:
+        rid = spec.get("id")
+        if spec["frame"] == frame and isinstance(rid, (str, int)) and not isinstance(rid, bool):
+            return rid
+    return None
 
 
 def load_suite(directory: str | Path) -> dict[str, Case]:
@@ -474,6 +525,9 @@ def load_suite(directory: str | Path) -> dict[str, Case]:
         for control in case.controls:
             if cases[control].kind != "control":
                 raise _fail(Path(case.source).name, f"{control} is listed as a control but is a {cases[control].kind} case")
+            missing = [era for era in case.eras if era not in cases[control].eras]
+            if missing:
+                raise _fail(Path(case.source).name, f"its control {control} does not run in the {' and '.join(missing)} era")
     return cases
 
 
@@ -595,6 +649,12 @@ def load_target(path: str | Path) -> Target:
     values = {"startup_ms": 20_000, "response_ms": 2_000, "case_ms": 60_000, "exit_ms": 10_000, **timeouts}
     if any(not 1 <= v <= 3_600_000 for v in values.values()):
         raise _fail(f"{where}.timeouts", "values must be between 1 and 3600000 ms")
+    # The first revision is the one a run uses unless it asks for another (--revision).
+    revisions = _strings(f"{where}.supports.revisions", supports.get("revisions", list(MODERN_REVISIONS)), REVISIONS)
+    if not revisions:
+        raise _fail(f"{where}.supports.revisions", "must name at least one protocol revision")
+    if len(set(revisions)) != len(revisions):
+        raise _fail(f"{where}.supports.revisions", "names a revision more than once")
 
     return Target(
         id=data["id"],
@@ -605,7 +665,7 @@ def load_target(path: str | Path) -> Target:
         forward_contract=_choice(f"{where}.forward_contract", data["forward_contract"], CONTRACTS),
         env_passthrough=_strings(f"{where}.env_passthrough", data.get("env_passthrough", [])),
         transports=_strings(f"{where}.supports.transport", supports.get("transport", ["stdio"]), ("stdio",)),
-        revisions=_strings(f"{where}.supports.revisions", supports.get("revisions", ["2026-07-28"])),
+        revisions=revisions,
         faults=_strings(f"{where}.supports.faults", supports.get("faults", []), GATEWAY_FAULTS),
         launch_policies=_strings(f"{where}.supports.launch_policies", supports.get("launch_policies", []), LAUNCH_POLICIES),
         startup_ms=values["startup_ms"],

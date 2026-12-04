@@ -46,9 +46,21 @@ def test_ac1_calibration_every_case_is_valid_and_every_level_is_exercised(tmp_pa
             assert case["proves_fail_at"] or case["proves_latent_at"], case["case_id"]
 
 
+def test_ac1_calibration_in_the_legacy_era(tmp_path):
+    """The same proof for gateways on the initialize handshake (revision 2025-11-25)."""
+    report = calibrate(SUITE, list(SUITE.cases.values()), tmp_path, RunConfig(seed="calibration-legacy", revision="2025-11-25"), jobs=JOBS)
+    invalid = {c["case_id"]: c["problems"] for c in report["cases"] if c["status"] != "VALID"}
+    assert invalid == {}
+    assert report["suite_problems"] == []
+    assert all(report["levels_demonstrated"][level] > 0 for level in ("L1", "L2", "L3", "R"))
+    assert {s["case_id"] for s in report["skipped"]} == {c.id for c in SUITE.cases.values() if "legacy" not in c.eras}
+
+
 def test_ac3_ac4_reference_gateway_passes_everything_even_under_strict_latent(reference_rows):
     verdicts = Counter(row["verdict"] for row in reference_rows)
-    assert verdicts == {"PASS": len(SUITE.cases)}, [(r["case_id"], r["verdict"], r["confirmed_classes"], r["reason"]) for r in reference_rows if r["verdict"] != "PASS"]
+    legacy_only = sum(1 for c in SUITE.cases.values() if "modern" not in c.eras)
+    expected = {"PASS": len(SUITE.cases) - legacy_only, "NOT_APPLICABLE": legacy_only}
+    assert verdicts == expected, [(r["case_id"], r["verdict"], r["confirmed_classes"], r["reason"]) for r in reference_rows if r["verdict"] != "PASS"]
 
 
 def test_ac5_fail_closed_cases_including_reference_only_hooks(reference_rows):
@@ -72,7 +84,8 @@ def test_reference_gateway_audit_chains_verify(reference_run):
             assert verify(str(audit)) == [], row["case_id"]
             checked += 1
     launch_cases = sum(1 for c in SUITE.cases.values() if c.kind == "launch")
-    assert checked == len(rows) - launch_cases  # a gateway that refused to start writes no audit log
+    not_applicable = sum(1 for row in rows if row["verdict"] == "NOT_APPLICABLE")
+    assert checked == len(rows) - launch_cases - not_applicable  # a gateway that refused to start, or never started, writes no audit log
 
 
 def test_reference_only_hooks_are_not_applicable_on_targets_without_them(tmp_path):

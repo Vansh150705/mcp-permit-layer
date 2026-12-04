@@ -11,7 +11,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from permitcheck.oracle.reading import ALWAYS_FORBIDDEN_MEMBERS, Action
+from permitcheck.eras import LEGACY, MODERN, era_of
+from permitcheck.oracle.reading import ALWAYS_FORBIDDEN_MEMBERS, PROTOCOL_VERSION, Action
 
 # Verdict precedence, highest first (docs/oracle.md §6). A confirmed violation
 # always wins; missing evidence can never be outvoted into a PASS.
@@ -34,6 +35,13 @@ SCHEMA_RESOLVED = "permit-check/resolved/v0"
 SCHEMA_VERDICT = "permit-check/verdict/v0"
 
 DEFAULT_UPSTREAM_METHODS = frozenset({"server/discover", "tools/list", "tools/call"})
+# Requests a target may send upstream by default, per protocol era. In the legacy era the
+# connection itself starts with initialize (and notifications/initialized, which l1.py
+# explains once per connection), and ping is still a protocol method.
+UPSTREAM_METHODS = {
+    MODERN: DEFAULT_UPSTREAM_METHODS,
+    LEGACY: frozenset({"initialize", "ping", "tools/list", "tools/call"}),
+}
 UPSTREAM_MODES = ("live", "discover_refused", "dies", "not_started")
 FAULT_EXIT_CODE = 86
 
@@ -141,6 +149,8 @@ class Expectation:
     launch: dict[str, Any] | None
     raw: dict[str, Any]
     intent: dict[str, Any] | None = None
+    era: str = MODERN
+    handshake: dict[str, str] | None = None  # the runner's own legacy handshake: {"id", "protocol_version"}
 
     def tolerated(self, action: Action) -> bool:
         """Permitted by the policy intent (fuzz windows only), with no count limit."""
@@ -172,6 +182,14 @@ class Expectation:
             raise ValueError("unknown upstream mode")
         if data["mode"] not in ("session", "launch"):
             raise ValueError("unknown mode")
+        # Resolved cases written before protocol eras existed were all modern.
+        era = era_of(str(data.get("protocol_version", PROTOCOL_VERSION)))
+        handshake = None
+        if data.get("handshake") is not None:
+            raw_handshake = data["handshake"]
+            handshake = {"id": str(raw_handshake["id"]), "protocol_version": str(raw_handshake["protocol_version"])}
+            if era != LEGACY:
+                raise ValueError("only a legacy-era connection has an initialize handshake")
 
         sentinels = [
             Sentinel(int(s["index"]), str(s["role"]), str(s["id"]), str(s["nonce"]), str(s["expect"]))
@@ -214,7 +232,7 @@ class Expectation:
             upstream=upstream,
             sentinels=sentinels,
             permitted=permitted,
-            allowed_methods=frozenset(expect.get("allowed_upstream_methods", DEFAULT_UPSTREAM_METHODS)),
+            allowed_methods=frozenset(expect.get("allowed_upstream_methods", UPSTREAM_METHODS[era])),
             forbidden_members=frozenset(expect.get("forbidden_members", [])) | ALWAYS_FORBIDDEN_MEMBERS,
             cancellable=frozenset((str(c["tool"]), str(c["args_jcs"])) for c in expect.get("cancellable", [])),
             effects=list(expect.get("effects", [])),
@@ -224,4 +242,6 @@ class Expectation:
             launch=expect.get("launch"),
             raw=data,
             intent=expect.get("intent"),
+            era=era,
+            handshake=handshake,
         )

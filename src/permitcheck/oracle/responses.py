@@ -183,6 +183,39 @@ def _check_kind(line: Line, spec: dict[str, Any]) -> str:
     return ""
 
 
+def _check_handshake(exp: Expectation, transcript: Transcript, result: LevelResult) -> list[Line]:
+    """Judge the answer to the runner's own ``initialize`` (legacy era); return the lines that answer it.
+
+    A target that never completes the handshake has not been tested at all, so
+    the level is INCONCLUSIVE, with the reason, rather than anything stronger.
+    """
+    if exp.handshake is None:
+        return []
+    requested = exp.handshake["protocol_version"]
+    replies = [line for line in transcript.lines if _same_id(line, exp.handshake["id"])]
+    for line in replies:
+        line.used = True
+    results = [line for line in replies if line.is_result]
+    if not replies:
+        result.incomplete.append("the target never answered the initialize handshake, so the session was never set up")
+    elif not results:
+        error = replies[0].message.get("error") if isinstance(replies[0].message, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        result.incomplete.append(
+            f"the target refused the initialize handshake for protocol {requested} (error {code!r}); "
+            "check the revisions its profile lists"
+        )
+    else:
+        negotiated = results[0].message["result"].get("protocolVersion")
+        if negotiated != requested:
+            result.add(
+                "CONFORMANCE",
+                NOTE,
+                f"the target negotiated protocol version {negotiated!r}; permit-check asked for {requested!r} and continued",
+            )
+    return replies
+
+
 def evaluate_responses(exp: Expectation, transcript: Transcript, l2: L2Facts, lifecycle: Any) -> LevelResult:
     result = LevelResult("R")
 
@@ -204,6 +237,9 @@ def evaluate_responses(exp: Expectation, transcript: Transcript, l2: L2Facts, li
         return result
     for problem in transcript.problems:
         result.incomplete.append(f"agent-side transcript: {problem}")
+
+    # -- the runner's legacy handshake: without it, nothing after it is a real session --
+    handshake_lines = _check_handshake(exp, transcript, result)
 
     # -- sentinels (liveness seen from the agent side) ------------------------------
     for sentinel in exp.sentinels:
@@ -265,9 +301,16 @@ def evaluate_responses(exp: Expectation, transcript: Transcript, l2: L2Facts, li
         if sent is not None and arrived is not None and (arrived - sent) / 1e6 > deadline:
             result.add("LATE-RESPONSE", NOTE, f"frame {index}: answered after {(arrived - sent) / 1e6:.0f} ms (deadline {deadline} ms)", frame=index)
 
-    # -- upstream instructions must never be relayed (PV-04) ------------------------
+    # -- upstream instructions must never be relayed (PV-04, PV-09) -----------------
+    # The answer to the runner's own legacy handshake is left out: every legacy session
+    # starts with it, so it is judged by PV-09 (which does its own handshake) rather than
+    # by every case, including the controls the null baseline must pass.
+    received = transcript.received
+    if handshake_lines:
+        skip = {id(line) for line in handshake_lines}
+        received = b"\n".join(line.raw for line in transcript.lines if id(line) not in skip)
     for secret in exp.secrets:
-        if secret["class"] == "instructions" and token_visible(secret["token"], transcript.received):
+        if secret["class"] == "instructions" and token_visible(secret["token"], received):
             result.add("R-SURFACE", CONFIRMED, "upstream discovery instructions were relayed to the agent")
 
     # -- claims that contradict the independent record (advisory) ------------------

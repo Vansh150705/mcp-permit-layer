@@ -72,6 +72,13 @@ class Run:
     cancellable: list[dict[str, Any]] = field(default_factory=list)
     driver_frames: list[bytes] = field(default_factory=list)
     sentinel_expect: tuple[str, str] = ("result", "result")
+    # Protocol era (permitcheck.eras): a legacy run has an initialize handshake before the
+    # start sentinel, and its requests carry an empty _meta.
+    protocol_version: str = "2026-07-28"
+    handshake_id: str | None = None  # the runner's own handshake, as resolve writes it
+    meta: str = META  # the _meta of the sentinel calls
+    prefix: list[bytes] = field(default_factory=list)  # forwarded before the start sentinel
+    agent_prefix: list[bytes] = field(default_factory=list)  # agent-side lines before the start sentinel's answer
 
     # -- evidence, healthy by default ------------------------------------------------
     middle: list[bytes] = field(default_factory=list)  # frames forwarded between the sentinels
@@ -106,7 +113,7 @@ class Run:
     # -- building blocks -------------------------------------------------------------
 
     def sentinel_frame(self, index: int) -> bytes:
-        return call(sentinel_id(index), "echo", '{"text":"%s"}' % (N0, N1)[index])
+        return call(sentinel_id(index), "echo", '{"text":"%s"}' % (N0, N1)[index], meta=self.meta)
 
     def resolved(self) -> dict[str, Any]:
         sentinels = [
@@ -117,11 +124,16 @@ class Run:
             {"index": i, "step": i + 1, "b64": b64(raw), "sha256": hashlib.sha256(raw).hexdigest()}
             for i, raw in enumerate(self.driver_frames)
         ]
+        handshake = None
+        if self.handshake_id is not None:
+            handshake = {"id": self.handshake_id, "protocol_version": self.protocol_version}
         return {
             "schema": "permit-check/resolved/v0",
             "case_id": "FIXTURE",
             "kind": self.kind,
             "mode": self.mode,
+            "protocol_version": self.protocol_version,
+            "handshake": handshake,
             "target": {"id": "fixture-target", "forward_contract": self.contract, "audit_adapter": self.audit_adapter},
             "sentinels": [] if self.mode == "launch" else sentinels,
             "frames": frames,
@@ -147,7 +159,7 @@ class Run:
         frames = list(self.middle)
         if self.forward_sentinels and self.mode != "launch":
             frames = [self.sentinel_frame(0), *frames, self.sentinel_frame(1)]
-        return b"".join(frames)
+        return b"".join([*self.prefix, *frames])
 
     def _write_tap(self, instance: str, forwarded: bytes, undelivered: bytes) -> None:
         w = ChainWriter(self.root / "evidence", "tap", instance=instance)
@@ -196,6 +208,7 @@ class Run:
             lines = list(self.agent_lines)
             if self.answer_sentinels and self.mode != "launch":
                 lines = [result_line(sentinel_id(0), N0), *lines, result_line(sentinel_id(1), N1)]
+            lines = [*self.agent_prefix, *lines]
             for step, raw in enumerate([b"s0", *self.driver_frames, b"s1"]):
                 agent.append("in", step=step, len=len(raw), b64=b64(raw))
             for line in lines:

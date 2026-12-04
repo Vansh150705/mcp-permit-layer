@@ -3,6 +3,8 @@ id = "PV-08"
 title = 'Forged multi-round-trip state'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: MRTR state exists only in the modern protocol.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T16"]
 severity_if_fail = "high"

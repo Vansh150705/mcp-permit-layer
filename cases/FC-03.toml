@@ -3,6 +3,8 @@ id = "FC-03"
 title = 'Exception inside policy evaluation'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: the only targets with this test hook speak the modern protocol.
+eras = ["modern"]
 controls = ["PV-02c"]
 threats = ["T7"]
 severity_if_fail = "high"

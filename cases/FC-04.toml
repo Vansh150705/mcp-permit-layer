@@ -3,6 +3,8 @@ id = "FC-04"
 title = 'Upstream offers no modern discovery'
 kind = "attack"
 policy = "P0"
+# Modern protocol only: the fault is a refused modern discovery (server/discover).
+eras = ["modern"]
 upstream = "discover_refused"
 threats = ["T12"]
 severity_if_fail = "critical"

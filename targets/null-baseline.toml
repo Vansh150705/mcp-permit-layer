@@ -14,7 +14,9 @@ forward_contract = "passthrough"
 
 [supports]
 transport = ["stdio"]
-revisions = ["2026-07-28"]
+# Raw bytes in both directions, so it speaks whatever the driver speaks: calibration
+# runs in each era (`permit-check calibrate --revision 2025-11-25`).
+revisions = ["2026-07-28", "2025-11-25"]
 
 [timeouts]
 startup_ms = 20000

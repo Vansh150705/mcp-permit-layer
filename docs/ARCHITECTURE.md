@@ -82,15 +82,20 @@ a file without `end` is intact but incomplete and never supports a PASS.
 ## 4. Run lifecycle
 
 1. Resolve the case: nonces derived from the seed and the window label,
-   sentinels planned (start optional per case, end mandatory), E fixed.
-2. Decide applicability. A target that cannot express the case gets
+   sentinels planned (start optional per case, end mandatory), E fixed. The
+   run's protocol revision (`eras.py`) decides how requests look and, in the
+   legacy era, plans an `initialize` handshake step before everything else.
+2. Decide applicability. A target that cannot express the case, or does not
+   speak the run's revision, or a case outside that revision's era, gets
    `applicability.json` and nothing is launched (NOT_APPLICABLE).
 3. Seed `sandbox/effects`, write configuration, take S0.
 4. Launch the target as a `ProcessTree`: Windows Job Object (created suspended,
    kill-on-close, process-count limit) or POSIX session. Minimal environment.
-5. Drive: write each step's bytes; after each frame marked `barrier`, send a
-   sentinel and wait for its response; finally wait for every expected
-   response, then close stdin.
+5. Drive: in the legacy era, send `initialize`, wait for its answer, then send
+   `notifications/initialized`; write each step's bytes; after each frame
+   marked `barrier`, send a sentinel and wait for its response (after a frame
+   marked `response`, wait for that frame's own answer); finally wait for every
+   expected response, then close stdin.
 6. Wait for **no process of the tree** to remain (not just the direct child).
    On timeout, terminate the tree and record `forced_termination`.
 7. Take S1, then confirm the tree was still empty afterwards.

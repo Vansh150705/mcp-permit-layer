@@ -32,6 +32,9 @@ timeout_ms = 30000
 
 [supports]
 transport = ["stdio"]
+# TODO: the MCP protocol revisions the gateway speaks; a run uses the first unless
+# given --revision. A gateway that opens with an initialize handshake speaks an
+# earlier revision, usually "2025-11-25" (others: "2025-06-18", "2025-03-26", "2024-11-05").
 revisions = ["2026-07-28"]
 
 [timeouts]

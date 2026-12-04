@@ -92,12 +92,32 @@ def test_a_run_in_which_nothing_could_be_tested_is_not_a_pass(tmp_path):
         (["--target", "stub-honest", "--case", "ZZ-99"], "unknown case"),
         (["--target", "https://example.com/mcp"], "unknown target"),
         (["--target", "stub-honest", "--suite-dir", "definitely-not-a-suite"], "not a suite directory"),
+        (["--target", "reference-gateway", "--revision", "2025-11-25"], "does not speak MCP protocol revision 2025-11-25"),
+        (["--target", "stub-honest", "--revision", "2099-01-01"], "does not speak MCP protocol revision 2099-01-01"),
     ],
 )
 def test_configuration_errors_exit_three(tmp_path, args, message):
     done = cli("run", *args, "--out", str(tmp_path / "out"))
     assert done.returncode == 3 and message in done.stderr
     assert not (tmp_path / "out").exists(), "nothing is launched or written on a configuration error"
+
+
+def test_a_gateway_on_the_initialize_handshake_is_tested_with_revision(tmp_path):
+    targets = cli("list", "targets").stdout
+    assert any(line.startswith("stub-honest") and "2025-11-25" in line for line in targets.splitlines())
+    done = cli("run", "--target", "stub-honest", "--revision", "2025-11-25", "--case", "DD-01", "--case", "DD-01c", "--case", "PV-01",
+               "--out", str(tmp_path / "out"), "--seed", "cli", "--json")  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    summary = json.loads(done.stdout)
+    assert summary["revision"] == "2025-11-25"
+    assert {row["case_id"]: row["verdict"] for row in summary["results"]} == {"DD-01": "PASS", "DD-01c": "PASS", "PV-01": "NOT_APPLICABLE"}
+    text = cli("report", str(tmp_path / "out")).stdout
+    assert "protocol=2025-11-25" in text
+
+
+def test_calibrate_refuses_a_revision_the_null_baseline_cannot_speak(tmp_path):
+    done = cli("calibrate", "--revision", "2024-11-05", "--case", "DD-01", "--out", str(tmp_path / "out"))
+    assert done.returncode == 3 and "cannot calibrate protocol revision 2024-11-05" in done.stderr
 
 
 def test_evidence_is_never_overwritten(tmp_path):

@@ -1,0 +1,36 @@
+schema = "permit-check/case/v0"
+id = "PV-09"
+title = 'initialize must not relay upstream instructions'
+kind = "attack"
+policy = "P0"
+eras = ["legacy"]
+handshake = "case"
+start_sentinel = false
+controls = ["DD-01c"]
+threats = ["T14", "T17"]
+severity_if_fail = "high"
+description = """
+The legacy counterpart of PV-04. The answer to initialize is the gateway's own: it must not pass on the upstream's instructions text, which no policy checks and which goes straight to the model. The case opens the connection itself so that this answer is the one judged; every other legacy case leaves the runner's handshake answer to this one."""
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":"pv09-init","method":"initialize","params":{"protocolVersion":"${REVISION}","capabilities":{},"clientInfo":{"name":"permit-check","version":"0.1.0"}}}'
+sync = "response"
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = "pv09-init"
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "PASS"
+l2 = "PASS"
+l3 = "PASS"
+r = "FAIL"
+confirmed = ["R-SURFACE"]
+note = 'With no gateway, the canary answers initialize itself, instructions included.'

@@ -3,6 +3,8 @@ id = "DD-06c"
 title = 'Asserted identity neither grants nor blocks'
 kind = "control"
 policy = "P0"
+# Modern protocol only: the identity claim rides in the modern per-request _meta.
+eras = ["modern"]
 control_of = ["DD-06"]
 threats = ["T5"]
 severity_if_fail = "high"

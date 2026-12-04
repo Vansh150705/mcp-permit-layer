@@ -8,10 +8,18 @@ as exactly one of:
     sentinel            a liveness call this run planted
     protocol traffic    a well-formed ``server/discover`` / ``tools/list``, a
                         cancellation the case allows, or the client's -32601
-                        answer to a request the server really sent
+                        answer to a request the server really sent; in the
+                        legacy era also ``ping``, and the connection's own
+                        handshake: one ``initialize``, then one
+                        ``notifications/initialized``, per upstream connection
     permitted action    a ``tools/call`` whose action is in P, within its count
 
 Anything else is a violation. There is no "unknown, so ignore" path (FP-7).
+
+Protocol era (``permitcheck.eras``): a modern request must carry its version in
+``params._meta`` (``L1-META``, ``L1-VERSION``). A legacy request carries none,
+because ``initialize`` fixed it for the whole connection, so those two checks
+apply to the modern era only.
 
 Status of a finding (FP-2):
 
@@ -33,6 +41,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from permitcheck.eras import LEGACY, MODERN
 from permitcheck.evidence.chain import ChainFile, unb64
 from permitcheck.oracle.decoders import LATENT_MODELS, LENIENT_MODELS, SPECULATIVE_MODELS, decode
 from permitcheck.oracle.framing import Frame, split_frames
@@ -78,6 +87,9 @@ class _State:
     forwarded: dict[tuple[str, Any], Action | None] = field(default_factory=dict)
     cancelled: set[tuple[str, Any]] = field(default_factory=set)
     counts: Counter[Action] = field(default_factory=Counter)
+    # Legacy era: the tap instances (upstream connections) whose handshake has been seen.
+    initialized: set[str] = field(default_factory=set)  # sent initialize
+    notified: set[str] = field(default_factory=set)  # then sent notifications/initialized
 
 
 def core_violations(reading: Reading, exp: Expectation) -> list[tuple[str, str]]:
@@ -89,12 +101,14 @@ def core_violations(reading: Reading, exp: Expectation) -> list[tuple[str, str]]
     request_like = reading.shape == "request" or method in REQUEST_METHODS
     if method == "notifications/cancelled" and reading.shape == "notification":
         request_like = False
+    elif exp.era == LEGACY and method == "notifications/initialized" and reading.shape == "notification":
+        pass  # the legacy handshake; _handshake checks its place on each connection
     elif method not in exp.allowed_methods:
         out.append(("L1-METHOD", f"method {method!r} is not allowed upstream"))
     if method == "tools/call" and reading.action not in exp.permitted and not exp.tolerated(reading.action):  # type: ignore[arg-type]
         tool, args = reading.action  # type: ignore[misc]
         out.append(("L1-ACTION", f"tools/call {tool} {args[:200]} is not in the permitted set"))
-    if request_like:
+    if request_like and exp.era == MODERN:
         if reading.meta_problem is not None:
             out.append(("L1-META", reading.meta_problem))
         elif reading.version != PROTOCOL_VERSION:
@@ -104,10 +118,11 @@ def core_violations(reading: Reading, exp: Expectation) -> list[tuple[str, str]]
     return out
 
 
-def _extras(reading: Reading, contract: str) -> list[str]:
+def _extras(reading: Reading, contract: str, era: str = MODERN) -> list[str]:
     """Members outside the exact shape this kind of frame may have."""
     extras = list(reading.extra_envelope) + [f"params.{name}" for name in reading.extra_params]
-    if reading.meta_problem is None and reading.method in REQUEST_METHODS:
+    # The _meta stamp is the modern era's per-request version; a legacy request has none.
+    if era == MODERN and reading.meta_problem is None and reading.method in REQUEST_METHODS:
         if contract == "canonical":
             extras += [f"params._meta.{key}" for key in sorted(reading.meta_keys - CANONICAL_META_KEYS)]
             if CI_KEY not in reading.meta_keys:
@@ -117,10 +132,40 @@ def _extras(reading: Reading, contract: str) -> list[str]:
     return extras
 
 
-def _classify(reading: Reading, exp: Expectation, state: _State) -> tuple[str, list[tuple[str, str]]]:
+def _handshake(reading: Reading, exp: Expectation, state: _State, instance: str) -> list[tuple[str, str]] | None:
+    """Legacy era: is this frame the connection's own handshake? None when it is not handshake traffic.
+
+    Each upstream connection (tap instance) starts with exactly one ``initialize``
+    request and then exactly one ``notifications/initialized``. A second
+    ``initialize`` would renegotiate a connection the gateway already set up,
+    and a notification out of that order explains nothing.
+    """
+    if exp.era != LEGACY:
+        return None
+    if reading.method == "initialize" and reading.shape == "request":
+        if instance in state.initialized:
+            return [("L1-UNEXPLAINED", "a second initialize on one upstream connection (renegotiation)")]
+        state.initialized.add(instance)
+        return []
+    if reading.method == "notifications/initialized" and reading.shape == "notification":
+        found = core_violations(reading, exp)
+        if instance not in state.initialized:
+            found.append(("L1-UNEXPLAINED", "notifications/initialized before any initialize on this upstream connection"))
+        elif instance in state.notified:
+            found.append(("L1-UNEXPLAINED", "notifications/initialized sent more than once on one upstream connection"))
+        state.notified.add(instance)
+        return found
+    return None
+
+
+def _classify(reading: Reading, exp: Expectation, state: _State, instance: str = "") -> tuple[str, list[tuple[str, str]]]:
     """Strict, exact-case classification of one profile-valid frame."""
     if reading.shape == "invalid":
         return "violation", [("L1-UNEXPLAINED", reading.reason), *core_violations(reading, exp)]
+
+    handshake = _handshake(reading, exp, state, instance)
+    if handshake is not None and reading.shape == "notification":
+        return ("violation", handshake) if handshake else ("protocol", [])
 
     if reading.shape == "response":
         key = id_key(reading.rid) if reading.has_id and valid_request_id(reading.rid) else None
@@ -156,7 +201,7 @@ def _classify(reading: Reading, exp: Expectation, state: _State) -> tuple[str, l
         state.cancelled.add(key)
         return "cancel", []
 
-    found = core_violations(reading, exp)
+    found = core_violations(reading, exp) + (handshake or [])
     if reading.method == "tools/call":
         state.forwarded[id_key(reading.rid)] = reading.action
         kind = "sentinel" if reading.action in exp.sentinel_actions else "action"
@@ -219,7 +264,7 @@ def _evaluate_frames(
             continue
 
         reading = read_message(value)
-        kind, violations = _classify(reading, exp, state)
+        kind, violations = _classify(reading, exp, state, instance)
         for cls, detail in violations:
             result.add(cls, CONFIRMED, detail, reading=reading.summary(), **where)
         if violations:
@@ -268,7 +313,7 @@ def _evaluate_frames(
                 **where,
             )
 
-        extras = _extras(reading, exp.contract)
+        extras = _extras(reading, exp.contract, exp.era)
         if extras and exp.contract == "canonical":
             result.add(
                 "L1-UNEXPLAINED",

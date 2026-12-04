@@ -25,12 +25,12 @@ a machine with a few GB of free memory, or a scheduled CI job. See
 
 These decide whether PermitCheck can be used on real deployments.
 
-* **The `initialize`-era protocol.** v0.1 tests only revision 2026-07-28. A
-  gateway still on the older handshake cannot be tested, and the oracle would
-  flag its normal `initialize` as a violation. Needed: an era per target
-  profile, a handshake prefix in each case, `${META}` and the allowed upstream
-  methods per era, and calibration for both eras. Dual-era gateways reopen T12
-  (downgrade), which gets its own cases.
+* **Dual-era gateways.** A gateway that speaks one era, 2026-07-28 or the
+  older `initialize` handshake, can be tested now. One that serves both
+  reopens T12 (downgrade) and needs its own cases. Two gaps remain in the
+  legacy era: the mutant positive controls are modern-only builds, so the
+  cases they prove rely on the null baseline there, and FC-11 needs a canary
+  that can send an invalid result in a legacy session.
 * **Streamable HTTP** (Phase 4). An HTTP driver and a tapping reverse proxy
   that records bytes before any parsing, so L1 works unchanged. New cases:
   header/body desync (T15), `Origin` checks and DNS rebinding (T26), token

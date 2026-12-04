@@ -7,6 +7,22 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Gateways that open each connection with the `initialize` handshake (MCP
+  2025-11-25 and earlier) can be tested. A target profile lists the protocol
+  revisions it speaks (`[supports] revisions`), and `run`, `calibrate` and
+  `fuzz` take `--revision`. In that era the runner opens every case with
+  `initialize` and `notifications/initialized`, requests carry no
+  per-request version, and the oracle accepts the handshake once per upstream
+  connection (a second `initialize` is a renegotiation, `L1-UNEXPLAINED`). A
+  target that refuses the handshake makes the case INCONCLUSIVE with the error
+  it sent. Cases declare the eras they mean something in (`eras`); the 14 that
+  exist only on the 2026-07-28 protocol are NOT_APPLICABLE in the other. The
+  null baseline and the stub targets speak both eras, and the whole suite
+  calibrates in each.
+- PV-09: the answer to `initialize` must not relay the upstream's
+  instructions (the legacy counterpart of PV-04). Cases can now open the
+  connection themselves (`handshake = "case"`), wait for a frame's own answer
+  (`sync = "response"`) and use `${REVISION}`.
 - `permit-check report --format junit|sarif|html` and `--output FILE`.
   JUnit XML maps verdicts the way the exit status does. SARIF 2.1.0 gives one
   result per finding class, located at the case file, with stable
@@ -43,6 +59,10 @@ All notable changes to this project. The format follows
   run summary; the launch error now reaches it.
 
 ### Changed
+- Run summaries and every report format record the protocol revision, and
+  `permit-check list targets` shows the revisions each target speaks. A launch
+  case, which sends nothing, runs in the target's own revision when the run's
+  is not one the target speaks.
 - The canary declares all four MCP tool annotations (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`, `openWorldHint`) on every tool, and its
   tests check each one against what the tool does: a read-only tool leaves the

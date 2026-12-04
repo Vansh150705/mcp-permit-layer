@@ -68,7 +68,20 @@ def _config(args: argparse.Namespace, seed: str) -> RunConfig:
         python=args.python,
         canary_python=args.canary_python,
         strict_latent=getattr(args, "strict_latent", False),
+        revision=getattr(args, "revision", None),
     )
+
+
+def _revision(args: argparse.Namespace, target: Any) -> str:
+    """The protocol revision a run against *target* speaks; one its profile does not list is a usage error."""
+    if args.revision is None:
+        return target.revisions[0]
+    if args.revision not in target.revisions:
+        raise CaseError(
+            f"{target.id} does not speak MCP protocol revision {args.revision}: its profile lists {', '.join(target.revisions)} "
+            "([supports] revisions)"
+        )
+    return args.revision
 
 
 def _out_root(args: argparse.Namespace, run_id: str) -> Path:
@@ -85,16 +98,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     out_root = _out_root(args, run_id)
     if out_root.exists() and any(out_root.iterdir()):
         raise CaseError(f"output directory {out_root} is not empty; evidence is never overwritten")
+    revision = _revision(args, target)
     cfg = _config(args, seed)
     if not args.json:
-        sys.stderr.write(f"permit-check {__version__}: {len(cases)} case(s) against {target.id}, seed {seed}\n")
+        sys.stderr.write(f"permit-check {__version__}: {len(cases)} case(s) against {target.id}, protocol {revision}, seed {seed}\n")
 
     rows = run_cases(suite, target, cases, out_root, cfg, jobs=args.jobs, progress=_progress(args.json or args.quiet))
     if args.variants:
         from permitcheck.runner.bulk import run_variants
 
         rows += run_variants(suite, target, cases, out_root, cfg, per_generator=args.variants, jobs=args.jobs, progress=_progress(args.json or args.quiet))
-    summary = write_run_summary(out_root, run_id, seed, rows, {"target": target.id, "strict_latent": cfg.strict_latent})
+    summary = write_run_summary(out_root, run_id, seed, rows, {"target": target.id, "revision": revision, "strict_latent": cfg.strict_latent})
     if _nothing_tested([row["verdict"] for row in rows]):
         sys.stderr.write(f"permit-check: nothing was tested: every case is NOT_APPLICABLE for {target.id} (the reasons are in the results)\n")
 
@@ -257,7 +271,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             print(f"{case.id:<8} {case.kind:<12} {case.title}{extra}")
     elif args.what == "targets":
         for target in suite.targets.values():
-            print(f"{target.id:<28} {target.forward_contract:<12} {' '.join(target.description.split())[:90]}")
+            print(f"{target.id:<28} {target.forward_contract:<12} {','.join(target.revisions):<22} {' '.join(target.description.split())[:70]}")
     else:
         for policy in suite.policies.values():
             print(f"{policy.id:<8} principal={policy.principal} tools={','.join(sorted(policy.tools))}")
@@ -269,6 +283,7 @@ def cmd_fuzz(args: argparse.Namespace) -> int:
 
     suite = load_suite_dir(find_suite_root(args.suite_dir))
     target = suite.target(args.target)
+    _revision(args, target)
     run_id, seed = new_run_id(), args.seed or secrets.token_hex(8)
     out_root = _out_root(args, f"fuzz-{run_id}")
     if out_root.exists() and any(out_root.iterdir()):
@@ -320,6 +335,12 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--jobs", type=int, default=_default_jobs(), help="cases to run in parallel (default: %(default)s)")
             p.add_argument("--python", help="interpreter substituted for {python} in target profiles (default: this one; the base interpreter of a Windows venv)")
             p.add_argument("--canary-python", help="interpreter for the tap and the canary (default: this one)")
+            p.add_argument(
+                "--revision",
+                metavar="REV",
+                help="MCP protocol revision to speak, e.g. 2025-11-25 for a gateway on the initialize handshake "
+                "(default: the first revision the target profile lists; for calibrate, the null baseline's)",
+            )
             p.add_argument("--quiet", action="store_true", help="do not print per-case progress")
 
     run = sub.add_parser("run", help="run cases against a target and judge the evidence", description="Run cases against one target. Each case gets a fresh process pair and sandbox.")
