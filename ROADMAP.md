@@ -66,11 +66,9 @@ These decide whether PermitCheck can be used on real deployments.
 
 ## 5. Easier to use
 
-* A GitHub Action that runs a target profile and uploads SARIF, JUnit and HTML.
 * An installable package that carries the suite, so
   `uvx --from git+https://github.com/Vansh150705/mcp-permit-layer permit-check`
   works without a checkout, and later a PyPI release.
-* `permit-check init` to scaffold a target profile and translator.
 * Results export to mcp-defense-bench (oracle §11).
 
 ## Not planned
