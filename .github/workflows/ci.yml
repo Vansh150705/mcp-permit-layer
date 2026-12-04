@@ -50,6 +50,10 @@ jobs:
         shell: bash
         run: $PY -m permitcheck.cli calibrate --out runs/calibration --seed ci-${{ matrix.os }} --quiet
 
+      - name: Calibrate the catalogue for gateways on the initialize handshake (2025-11-25)
+        shell: bash
+        run: $PY -m permitcheck.cli calibrate --revision 2025-11-25 --out runs/calibration-legacy --seed ci-${{ matrix.os }} --quiet
+
       - name: Full catalogue against the reference gateway (strict-latent)
         shell: bash
         run: $PY -m permitcheck.cli run --target reference-gateway --out runs/reference --seed ci-${{ matrix.os }} --strict-latent --quiet
