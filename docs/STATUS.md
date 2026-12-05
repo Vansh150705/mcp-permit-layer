@@ -143,9 +143,26 @@ The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Un
 * There is still no local Linux: `wsl --status` reports "The Windows Subsystem for Linux is not installed", and neither Docker nor Podman is present. Evidence artifacts (`evidence-ubuntu-latest`, `evidence-windows-latest`) are attached to the CI run.
 * CI is a pass/fail signal on the CI runners. It does not replace the outstanding AC-3, AC-8 and AC-10 runs on the final source.
 
+## Protocol eras: evidence for `06a1364` (2026-12-05)
+
+`06a1364` added testing of gateways on the `initialize` handshake (MCP 2025-11-25 and earlier), and `a964ca0` added the legacy calibration to CI without changing any code. Same laptop as above, one job at a time.
+
+| # | Source | Command | Result |
+|---|---|---|---|
+| E1 | `06a1364`'s code, just before the commit | `.venv\Scripts\python.exe -m pytest tests/unit tests/integration tests/sdk_characterization tests/independence` | **953 passed** (413 s) |
+| E2 | same | `.venv\Scripts\python.exe -m pytest tests/e2e` | **74 passed** (599 s), including a whole-suite calibration in each era |
+| E3 | `a964ca0` | `.venv\Scripts\python.exe -m permitcheck.cli calibrate --jobs 2 --seed status-modern --quiet` | exit 0, **65/65 VALID**, PV-09 skipped (legacy only). FAIL at L1 in 49 cases, L2 in 28, L3 in 16, R in 12; PD-03, PD-09, PD-11 and PV-05 proven LATENT. These are row 5's counts, so the modern era is unchanged (184 s) |
+| E4 | `a964ca0` | `.venv\Scripts\python.exe -m permitcheck.cli calibrate --revision 2025-11-25 --jobs 2 --seed status-legacy --quiet` | exit 0, **52/52 VALID**, the 14 modern-only cases skipped. FAIL at L1 in 39 cases, L2 in 22, L3 in 14, R in 7; PD-03, PD-09 and PD-11 proven LATENT (108 s) |
+| E5 | `a964ca0` | CI run 47413187945 | Passed on `windows-latest` and `ubuntu-latest`, including the new legacy calibration step: the first legacy-era run on Linux |
+
+The first legacy calibration, before the commit, found two problems: launch cases were judged by the run's era rather than the target's own (FC-01, FC-02), and FC-11 cannot fail on the null baseline in a legacy session, because the SDK canary validates its own result there. Both are handled in `06a1364` (DECISIONS D-25).
+
+Not yet covered in the legacy era: FC-11; the positive controls of cases the mutants prove, because the mutants are modern-only builds (those cases rest on the null baseline there); and gateways that serve both eras, with their downgrade (T12) cases. No third-party gateway has been tested in either era yet.
+
 ## Remaining limitations
 
 * The validation gaps above: AC-3's 200-variant run, AC-8, and AC-10. Linux is covered by CI only.
+* A gateway on the `initialize` handshake is tested on 52 of the 66 cases ([protocol eras](#protocol-eras-evidence-for-06a1364-2026-12-05)).
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
 * Disclosure detection (L3) finds a canary secret literally, behind JSON escapes, percent-encoded, as HTML character references, or as hex or base64 (any alignment, wrapped or not). A secret split across fields, compressed, encrypted or encoded some other way is not detected.
 * The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.
