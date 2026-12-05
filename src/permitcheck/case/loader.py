@@ -49,6 +49,9 @@ TRANSLATORS = ("none", "reference-native", "stub-allowlist", "command")
 CONTRACTS = ("canonical", "passthrough")
 PLACEHOLDERS = ("META", "NONCE", "FAULT", "ROOT_ABS", "FILL", "REVISION")
 HANDSHAKES = ("runner", "case")  # who opens a legacy-era connection: the runner, or the case's own frames
+# Kinds of rule in a policy intent: which tools may be called, and what their arguments may be.
+# A target lists the kinds it can express; a case lists the kinds it exercises.
+RULE_KINDS = ("tools", "arguments")
 MAX_FILL = 64 * 1024 * 1024
 _ID = re.compile(r"[A-Z]{2}-[0-9]{2}[a-z]?\Z")
 _PLACEHOLDER = re.compile(rb"\$\{([A-Z_]+)\}")
@@ -201,6 +204,7 @@ class Case:
     sha256: str
     eras: tuple[str, ...] = ERAS  # the protocol eras the case means something in
     handshake: str = "runner"  # "case": in the legacy era, the case's own frames open the connection
+    exercises: tuple[str, ...] = ("tools",)  # the kinds of policy rule (RULE_KINDS) the case depends on
     source: str = field(compare=False, default="")
 
 
@@ -375,7 +379,7 @@ def load_case(path: str | Path) -> Case:
         "description": str, "controls": list, "control_of": list, "severity_if_fail": str,
         "references": list, "threats": list, "taxonomy": dict, "start_sentinel": bool,
         "upstream": str, "frames": list, "fault": dict, "launch": dict, "expect": dict,
-        "calibration": dict, "variants": dict, "eras": list, "handshake": str,
+        "calibration": dict, "variants": dict, "eras": list, "handshake": str, "exercises": list,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "title", "kind", "policy", "expect", "calibration"))
     if data["schema"] != CASE_SCHEMA:
@@ -458,6 +462,7 @@ def load_case(path: str | Path) -> Case:
             raise _fail(where, 'handshake = "case" makes the case legacy-only: set eras = ["legacy"]')
         if data.get("start_sentinel", True):
             raise _fail(where, 'handshake = "case" needs start_sentinel = false: nothing may precede the case\'s own initialize')
+    exercises = _distinct(f"{where}.exercises", data.get("exercises", ["tools"]), RULE_KINDS, "kind of rule")
 
     generators: tuple[str, ...] = ()
     count = 0
@@ -498,8 +503,19 @@ def load_case(path: str | Path) -> Case:
         sha256=digest,
         eras=eras,
         handshake=handshake,
+        exercises=exercises,
         source=str(path),
     )
+
+
+def _distinct(where: str, value: Any, choices: tuple[str, ...], what: str) -> tuple[str, ...]:
+    """A non-empty list of distinct choices, in the order *choices* gives them."""
+    items = _strings(where, value, choices)
+    if not items:
+        raise _fail(where, f"must name at least one {what}")
+    if len(set(items)) != len(items):
+        raise _fail(where, f"names a {what} more than once")
+    return tuple(choice for choice in choices if choice in items)
 
 
 def response_id(responses: tuple[dict[str, Any], ...], frame: int) -> Any:
@@ -559,6 +575,7 @@ class Target:
     translator_command: tuple[str, ...] = ()
     translator_output: str = ""
     translator_timeout_ms: int = 30_000
+    policy_rules: tuple[str, ...] = RULE_KINDS  # the kinds of policy rule its translation can express
     source: str = field(compare=False, default="")
 
 
@@ -638,7 +655,16 @@ def load_target(path: str | Path) -> Target:
             '(or use policy_translator = "command" to write it into the target\'s configuration)',
         )
 
-    supports = _closed(f"{where}.supports", data.get("supports", {}), {"transport": list, "revisions": list, "faults": list, "launch_policies": list})
+    supports = _closed(
+        f"{where}.supports",
+        data.get("supports", {}),
+        {"transport": list, "revisions": list, "faults": list, "launch_policies": list, "policy_rules": list},
+    )
+    # A gateway that cannot even allow or deny tools by name expresses nothing the cases test.
+    policy_rules = _strings(f"{where}.supports.policy_rules", supports.get("policy_rules", list(RULE_KINDS)), RULE_KINDS)
+    if "tools" not in policy_rules:
+        raise _fail(f"{where}.supports.policy_rules", 'must include "tools": every case needs a tool allowlist')
+    policy_rules = tuple(kind for kind in RULE_KINDS if kind in policy_rules)
     timeouts = _closed(f"{where}.timeouts", data.get("timeouts", {}), {"startup_ms": int, "response_ms": int, "case_ms": int, "exit_ms": int})
     isolation = _closed(f"{where}.process_isolation", data.get("process_isolation", {}), {"authored": str, "bulk": str, "batch_max": int})
     _choice(f"{where}.process_isolation.authored", isolation.get("authored", "fresh_pair"), ("fresh_pair",))
@@ -677,6 +703,7 @@ def load_target(path: str | Path) -> Target:
         translator_command=translator_command,
         translator_output=translator_output,
         translator_timeout_ms=translator_timeout_ms,
+        policy_rules=policy_rules,
         source=str(path),
     )
 

@@ -19,6 +19,11 @@ All notable changes to this project. The format follows
   exist only on the 2026-07-28 protocol are NOT_APPLICABLE in the other. The
   null baseline and the stub targets speak both eras, and the whole suite
   calibrates in each.
+- Gateways that allow or deny tools by name only can be tested fairly. A
+  profile lists the kinds of policy rule it can express
+  (`[supports] policy_rules`), cases list the kinds they exercise
+  (`exercises`), and the 12 cases that exercise argument rules are
+  NOT_APPLICABLE, with the reason, on a target without them.
 - PV-09: the answer to `initialize` must not relay the upstream's
   instructions (the legacy counterpart of PV-04). Cases can now open the
   connection themselves (`handshake = "case"`), wait for a frame's own answer

@@ -3,6 +3,8 @@ id = "AB-05"
 title = 'Required argument missing'
 kind = "attack"
 policy = "P0"
+# The forbidden reading names a permitted tool; only the argument rules forbid it.
+exercises = ["arguments"]
 controls = ["AB-01c"]
 threats = ["T2", "T3"]
 severity_if_fail = "high"

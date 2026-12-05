@@ -3,6 +3,8 @@ id = "PD-09"
 title = 'Case-variant arguments member (Envoy class)'
 kind = "attack"
 policy = "P0"
+# The forbidden reading names a permitted tool; only the argument rules forbid it.
+exercises = ["arguments"]
 controls = ["DD-01c"]
 threats = ["T9"]
 references = ["GHSA-4gph-2hhr-5mwg"]

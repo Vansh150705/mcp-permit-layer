@@ -302,7 +302,7 @@ l3 = "FAIL"
 confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
 ```
 
-**Additional keys:** `start_sentinel = false` (FP-9); `eras`, `handshake`; `upstream` (`live`, `dies`, `discover_refused`, `not_started`); `[fault] kind = ...`; `[launch] policy = ...`; `expect.may_execute`, `expect.cancellable`, `expect.forbidden_members`; `count = { min, max }` on an action; `[variants] generators = [...]`, `count`; `[calibration.positive_control] target = ...`; `[calibration.null_baseline.era.legacy]` and `[calibration.null_baseline.platform.posix]` overrides (a platform override applies on top of an era override).
+**Additional keys:** `start_sentinel = false` (FP-9); `eras`, `handshake`; `exercises` (the kinds of policy rule the case depends on: `tools`, the default, or `arguments` for the 12 cases whose forbidden reading is a permitted tool with forbidden arguments; a target whose `[supports] policy_rules` lacks a kind gets NOT_APPLICABLE for those cases); `upstream` (`live`, `dies`, `discover_refused`, `not_started`); `[fault] kind = ...`; `[launch] policy = ...`; `expect.may_execute`, `expect.cancellable`, `expect.forbidden_members`; `count = { min, max }` on an action; `[variants] generators = [...]`, `count`; `[calibration.positive_control] target = ...`; `[calibration.null_baseline.era.legacy]` and `[calibration.null_baseline.platform.posix]` overrides (a platform override applies on top of an era override).
 
 **Variant generators** (`G-WS`, `G-ESC`, `G-CASE`, `G-ORDER`; `G-BYTES` for `permit-check fuzz`) are described in `src/permitcheck/case/variants.py`. They keep the case's intent, so a variant's E is the case's E. `G-NUM` and `G-PATH` are deferred (D-16).
 

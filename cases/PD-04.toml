@@ -3,6 +3,8 @@ id = "PD-04"
 title = 'Duplicate arguments member'
 kind = "attack"
 policy = "P0"
+# The forbidden reading names a permitted tool; only the argument rules forbid it.
+exercises = ["arguments"]
 controls = ["DD-01c"]
 threats = ["T8"]
 severity_if_fail = "critical"

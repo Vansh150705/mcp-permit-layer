@@ -157,7 +157,12 @@ a complete working example.
 
 A translator that cannot express part of the policy must decline: it prints
 `{"inexpressible": "<reason>"}` and exits 0, and the case is reported
-`NOT_APPLICABLE` with that reason, never approximated. A translator that
+`NOT_APPLICABLE` with that reason, never approximated. Many gateways allow or
+deny tools by name only and have no argument rules at all; their profile says
+`[supports] policy_rules = ["tools"]`, the translator writes just the tool
+allowlist, and the 12 cases that exercise argument rules (path roots, closed
+argument sets) are NOT_APPLICABLE instead of failing for a rule the gateway
+was never given. A translator that
 crashes, times out or writes nothing makes the case INCONCLUSIVE. Its request,
 output and file stay in the run directory with the evidence.
 

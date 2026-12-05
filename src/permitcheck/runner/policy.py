@@ -40,6 +40,11 @@ and writes the target's configuration to ``output``, including
 * Exit status 0 with ``{"inexpressible": "<reason>"}`` on standard output: the
   target cannot express the intent, and the case is NOT_APPLICABLE. A
   translator must say so rather than drop a constraint it cannot express.
+  When a whole kind of rule is beyond the target (argument rules, for a
+  gateway that allows or denies tools by name only), its profile says so
+  instead (``[supports] policy_rules = ["tools"]``): the translator writes the
+  tool allowlist, and every case that exercises argument rules is
+  NOT_APPLICABLE before the translator is even asked.
 * Anything else (another exit status, no file, a timeout) is a harness
   failure and the case is INCONCLUSIVE. NOT_APPLICABLE is not counted as a
   failure, so it may only come from that deliberate statement.

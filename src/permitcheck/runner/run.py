@@ -93,6 +93,13 @@ def _applicability(windows: list[Window], target: Target, resolved: dict[str, An
     for window in windows:
         if era not in window.case.eras:
             return f"{window.case.id} applies to the {' and '.join(window.case.eras)} protocol only; this run speaks {revision} ({era})"
+        missing = [kind for kind in window.case.exercises if kind not in target.policy_rules]
+        if missing:
+            kinds = " and ".join({"tools": "tool", "arguments": "argument"}[kind] for kind in missing)
+            return (
+                f"{window.case.id} exercises {kinds} rules, which this target's policy cannot express "
+                f"(its profile's [supports] policy_rules lists only {', '.join(target.policy_rules)})"
+            )
     fault = resolved["plan"]["gateway_fault"]
     if fault is not None and fault["kind"] not in target.faults:
         return f"target cannot inject the {fault['kind']!r} fault (reference-only test hook)"
