@@ -44,6 +44,11 @@ with CPython 3.12. The CI workflow also passes on `ubuntu-latest` (first run
 2026-11-19: tests, end-to-end tests, calibration and the full catalogue); see
 [Linux and CI](docs/STATUS.md#linux-and-ci).
 
+The first third-party gateway, FastMCP's proxy, has been through the whole
+suite in both protocol eras. Its allowlist was not bypassed; where it differs
+from PermitCheck's strict model is listed case by case in
+[`docs/targets/fastmcp-proxy.md`](docs/targets/fastmcp-proxy.md).
+
 ## Install
 
 Requires Python 3.12. Uses [uv](https://docs.astral.sh/uv/) for hash-verified installs.
