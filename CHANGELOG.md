@@ -64,6 +64,12 @@ All notable changes to this project. The format follows
 - `SECURITY.md`, `CONTRIBUTING.md`, issue forms, a pull request template and
   Dependabot for the SHA-pinned workflow actions.
 
+### Changed
+- The version on `main` is `0.2.0.dev0`, so a build from the repository, and
+  the evidence and reports it writes, no longer claim to be the 0.1.0
+  release. The `clientInfo` permit-check sends on the wire still says
+  `0.1.0`, so the bytes of a case do not change with the version.
+
 ### Fixed
 - Three false FAILs found by the first third-party run (FastMCP):
   - Read-only listings a gateway sends upstream (`resources/list`,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from permitcheck import __version__
 from permitcheck.evidence.chain import list_instances
 from tests.conftest import PY, REPO
 
@@ -27,7 +28,7 @@ def test_console_script_is_installed_and_points_at_the_cli():
     script = shutil.which("permit-check", path=str(Path(sys.executable).parent))
     assert script, "the console script is not next to the interpreter"
     done = subprocess.run([script, "--version"], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0 and done.stdout.startswith("permit-check 0.1.0")
+    assert done.returncode == 0 and done.stdout.startswith(f"permit-check {__version__}")
 
 
 def test_help_names_every_command_and_the_exit_codes():
