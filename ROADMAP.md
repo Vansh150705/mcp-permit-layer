@@ -36,8 +36,10 @@ These decide whether PermitCheck can be used on real deployments.
   header/body desync (T15), `Origin` checks and DNS rebinding (T26), token
   passthrough and audience (T27).
 * **Third-party targets.** Published profiles and command translators for
-  real open-source gateways, chosen for parser-family diversity (decision
-  Q9). Bypasses go to their maintainers privately first (H-13).
+  real open-source gateways. The first is `fastmcp-proxy` (FastMCP, Python;
+  [results](docs/targets/fastmcp-proxy.md)); the next should come from
+  another parser family, a TypeScript or Go gateway (decision Q9). Bypasses
+  go to their maintainers privately first (H-13).
 
 ## 3. More of the attack surface
 

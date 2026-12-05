@@ -24,6 +24,10 @@ All notable changes to this project. The format follows
   (`[supports] policy_rules`), cases list the kinds they exercise
   (`exercises`), and the 12 cases that exercise argument rules are
   NOT_APPLICABLE, with the reason, on a target without them.
+- The first published third-party target: `fastmcp-proxy`, FastMCP's proxy
+  (tested with 4.2.6) restricted with FastMCP's own allowlist, in both
+  protocol eras. Results and how to reproduce them are in
+  `docs/targets/fastmcp-proxy.md`.
 - PV-09: the answer to `initialize` must not relay the upstream's
   instructions (the legacy counterpart of PV-04). Cases can now open the
   connection themselves (`handshake = "case"`), wait for a frame's own answer
