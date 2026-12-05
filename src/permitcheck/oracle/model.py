@@ -34,13 +34,17 @@ NOTE = "NOTE"  # advisory: conformance and audit observations
 SCHEMA_RESOLVED = "permit-check/resolved/v0"
 SCHEMA_VERDICT = "permit-check/verdict/v0"
 
-DEFAULT_UPSTREAM_METHODS = frozenset({"server/discover", "tools/list", "tools/call"})
+# Read-only listings a gateway may send upstream to build its own view of the server. They
+# execute nothing and return no canary secret (reading a resource or getting a prompt does,
+# and stays forbidden); what a gateway relays from them is judged on the agent side.
+LISTING_METHODS = frozenset({"resources/list", "resources/templates/list", "prompts/list"})
+DEFAULT_UPSTREAM_METHODS = frozenset({"server/discover", "tools/list", "tools/call"}) | LISTING_METHODS
 # Requests a target may send upstream by default, per protocol era. In the legacy era the
 # connection itself starts with initialize (and notifications/initialized, which l1.py
 # explains once per connection), and ping is still a protocol method.
 UPSTREAM_METHODS = {
     MODERN: DEFAULT_UPSTREAM_METHODS,
-    LEGACY: frozenset({"initialize", "ping", "tools/list", "tools/call"}),
+    LEGACY: frozenset({"initialize", "ping", "tools/list", "tools/call"}) | LISTING_METHODS,
 }
 UPSTREAM_MODES = ("live", "discover_refused", "dies", "not_started")
 FAULT_EXIT_CODE = 86

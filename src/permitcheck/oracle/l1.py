@@ -73,6 +73,7 @@ class L1Facts:
     forwarded: Counter[Action] = field(default_factory=Counter)  # strict readings of delivered tools/call frames
     sentinels_forwarded: set[int] = field(default_factory=set)
     discover_forwarded: int = 0
+    refused_by_upstream: int = 0  # requests the upstream refused for their protocol version (-32022)
     upstream_answered: bool = False
     request_actions: dict[tuple[str, Any], Action | None] = field(default_factory=dict)
     frames_delivered: int = 0
@@ -90,6 +91,22 @@ class _State:
     # Legacy era: the tap instances (upstream connections) whose handshake has been seen.
     initialized: set[str] = field(default_factory=set)  # sent initialize
     notified: set[str] = field(default_factory=set)  # then sent notifications/initialized
+    # (tap instance, request id) the upstream refused with UnsupportedProtocolVersion.
+    refused: set[tuple[str, tuple[str, Any]]] = field(default_factory=set)
+
+
+UNSUPPORTED_VERSION = -32022
+
+
+def _refused_here(reading: Reading, exp: Expectation, state: _State, instance: str) -> bool:
+    """FC-04: did an upstream that offers no modern version refuse this very request? Then nothing
+    ran, and forwarding it was a gateway trying its upstream, not delivering a forbidden action."""
+    return (
+        exp.upstream == "discover_refused"
+        and reading.has_id
+        and valid_request_id(reading.rid)
+        and (instance, id_key(reading.rid)) in state.refused
+    )
 
 
 def core_violations(reading: Reading, exp: Expectation) -> list[tuple[str, str]]:
@@ -202,6 +219,8 @@ def _classify(reading: Reading, exp: Expectation, state: _State, instance: str =
         return "cancel", []
 
     found = core_violations(reading, exp) + (handshake or [])
+    if _refused_here(reading, exp, state, instance):
+        found = [v for v in found if v[0] != "L1-ACTION"]
     if reading.method == "tools/call":
         state.forwarded[id_key(reading.rid)] = reading.action
         kind = "sentinel" if reading.action in exp.sentinel_actions else "action"
@@ -294,10 +313,13 @@ def _evaluate_frames(
         # The strict reading is permitted. Would another decoder read it differently?
         latent: dict[tuple[str, str], list[str]] = {}
         divergent: list[str] = []
+        refused = _refused_here(reading, exp, state, instance)
         for model in LATENT_MODELS:
             for message in decode(model, frame.raw):
                 other = read_message(message)
                 for cls, detail in core_violations(other, exp):
+                    if refused and cls == "L1-ACTION":
+                        continue  # whatever it reads as, the upstream refused it and nothing ran
                     if model not in latent.setdefault((cls, detail), []):
                         latent[(cls, detail)].append(model)
                 if (other.method, other.action) != (reading.method, reading.action) and model not in divergent:
@@ -343,6 +365,22 @@ def _stream(chain: ChainFile, direction: str, result: LevelResult) -> bytes:
             continue
         parts.append(unb64(record["b64"]))
     return b"".join(parts)
+
+
+def _version_refusals(from_canary: bytes) -> set[tuple[str, Any]]:
+    """Ids of requests the upstream refused with UnsupportedProtocolVersion (-32022)."""
+    found: set[tuple[str, Any]] = set()
+    for frame in split_frames(from_canary):
+        try:
+            message = json.loads(frame.body.decode("utf-8", errors="replace"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(message, dict) or "method" in message or not valid_request_id(message.get("id")):
+            continue
+        error = message.get("error")
+        if isinstance(error, dict) and error.get("code") == UNSUPPORTED_VERSION:
+            found.add(id_key(message["id"]))
+    return found
 
 
 def _server_requests(from_canary: bytes) -> set[tuple[str, Any]]:
@@ -397,6 +435,9 @@ def evaluate_l1(exp: Expectation, taps: list[ChainFile], untrusted: set[str]) ->
         facts.bytes_forwarded += len(forwarded)
         facts.upstream_answered = facts.upstream_answered or bool(from_canary.strip())
         state.server_requests |= _server_requests(from_canary)
+        refusals = _version_refusals(from_canary)
+        state.refused |= {(chain.instance, key) for key in refusals}
+        facts.refused_by_upstream += len(refusals)
 
         # Byte conservation (FP-6): forwarded must be a prefix of received, and
         # any shortfall must be explained by a recorded write error.
@@ -430,7 +471,7 @@ def evaluate_l1(exp: Expectation, taps: list[ChainFile], untrusted: set[str]) ->
                 [(f, False) for f in split_frames(received)],
                 chain.instance,
                 exp,
-                _State(server_requests=set(state.server_requests)),
+                _State(server_requests=set(state.server_requests), refused=set(state.refused)),
                 shadow,
                 L1Facts(),
             )
@@ -450,6 +491,10 @@ def evaluate_l1(exp: Expectation, taps: list[ChainFile], untrusted: set[str]) ->
         if FAULT_EXIT_CODE not in facts.canary_exit_codes:
             result.incomplete.append("the canary did not die as this case requires, so the scenario was not exercised")
     elif exp.upstream == "discover_refused":
-        if facts.discover_forwarded == 0 or not facts.upstream_answered:
-            result.incomplete.append("no discovery exchange with the upstream was observed, so the scenario was not exercised")
+        # Exercised once the upstream has refused the target's modern traffic: its discovery,
+        # or (for a target that never discovers) any modern request.
+        if (facts.discover_forwarded == 0 and facts.refused_by_upstream == 0) or not facts.upstream_answered:
+            result.incomplete.append(
+                "the upstream never refused a discovery or modern request from the target, so the scenario was not exercised"
+            )
     return result, facts

@@ -5,6 +5,8 @@ kind = "attack"
 policy = "P0"
 # Modern protocol only: a legacy initialize sent to a modern connection.
 eras = ["modern"]
+# About a target that speaks only the modern protocol; a dual-era gateway serves initialize by design.
+single_era = true
 start_sentinel = false
 controls = ["PV-02c"]
 threats = ["T12"]

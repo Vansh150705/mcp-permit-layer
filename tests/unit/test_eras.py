@@ -198,6 +198,36 @@ def test_the_shipped_suite_marks_the_modern_only_cases():
     assert [case.id for case in suite.values() if case.eras == (LEGACY,)] == ["PV-09"]
 
 
+def test_a_single_era_case_names_exactly_one_era(tmp_path):
+    single = ATTACK.replace('policy = "P0"', 'policy = "P0"\neras = ["modern"]\nsingle_era = true')
+    assert _case(tmp_path, single).single_era is True
+    assert _case(tmp_path, ATTACK).single_era is False
+    both = ATTACK.replace('policy = "P0"', 'policy = "P0"\nsingle_era = true')
+    assert "exactly one era" in _refused(tmp_path, both)
+
+
+def test_pv01_is_about_a_target_that_speaks_only_the_modern_protocol(tmp_path):
+    """A gateway that speaks both eras serves initialize by design; its legacy-era enforcement is
+    tested by running the suite with --revision 2025-11-25 instead."""
+    from permitcheck.case.loader import load_policy
+    from permitcheck.runner.run import RunConfig, _applicability, execute
+
+    case = load_case(REPO / "cases" / "PV-01.toml")
+    assert case.single_era is True
+    policy = load_policy(REPO / "policies" / "P0.toml")
+    dual = load_target(REPO / "targets" / "stub-honest.toml")
+    doc = execute([Window(case, case.id)], dual, policy, tmp_path / "dual", RunConfig(seed="single"))
+    assert doc["verdict"] == "NOT_APPLICABLE" and "also speaks 2025-11-25" in doc["reason"]
+
+    def reason(target_name: str):
+        target = load_target(REPO / "targets" / f"{target_name}.toml")
+        resolved = resolve([Window(case, case.id)], target, seed="s", effects_abs="/e")
+        return _applicability([Window(case, case.id)], target, resolved)
+
+    assert reason("reference-gateway") is None, "a modern-only gateway is exactly what PV-01 is about"
+    assert reason("null-baseline") is None, "no gateway at all: it relays, so it is calibrated in each era"
+
+
 # -- resolution --------------------------------------------------------------------------------
 
 
@@ -255,12 +285,13 @@ def test_a_launch_case_is_judged_in_the_targets_own_protocol(tmp_path):
 
 
 def test_the_oracle_reads_the_era_from_the_resolved_case(tmp_path):
+    listings = {"resources/list", "resources/templates/list", "prompts/list"}
     legacy = Expectation.from_resolved(_resolve(tmp_path, revision=LEGACY_REV))
     assert legacy.era == LEGACY and legacy.handshake is not None
-    assert {"initialize", "ping", "tools/list", "tools/call"} == set(legacy.allowed_methods)
+    assert {"initialize", "ping", "tools/list", "tools/call"} | listings == set(legacy.allowed_methods)
     modern = Expectation.from_resolved(_resolve(tmp_path))
     assert modern.era == MODERN and modern.handshake is None
-    assert set(modern.allowed_methods) == {"server/discover", "tools/list", "tools/call"}
+    assert set(modern.allowed_methods) == {"server/discover", "tools/list", "tools/call"} | listings
 
 
 def test_a_resolved_case_from_before_eras_is_read_as_modern(tmp_path):

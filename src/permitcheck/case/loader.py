@@ -205,6 +205,7 @@ class Case:
     eras: tuple[str, ...] = ERAS  # the protocol eras the case means something in
     handshake: str = "runner"  # "case": in the legacy era, the case's own frames open the connection
     exercises: tuple[str, ...] = ("tools",)  # the kinds of policy rule (RULE_KINDS) the case depends on
+    single_era: bool = False  # about a target that speaks only the run's era (PV-01)
     source: str = field(compare=False, default="")
 
 
@@ -380,6 +381,7 @@ def load_case(path: str | Path) -> Case:
         "references": list, "threats": list, "taxonomy": dict, "start_sentinel": bool,
         "upstream": str, "frames": list, "fault": dict, "launch": dict, "expect": dict,
         "calibration": dict, "variants": dict, "eras": list, "handshake": str, "exercises": list,
+        "single_era": bool,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "title", "kind", "policy", "expect", "calibration"))
     if data["schema"] != CASE_SCHEMA:
@@ -463,6 +465,9 @@ def load_case(path: str | Path) -> Case:
         if data.get("start_sentinel", True):
             raise _fail(where, 'handshake = "case" needs start_sentinel = false: nothing may precede the case\'s own initialize')
     exercises = _distinct(f"{where}.exercises", data.get("exercises", ["tools"]), RULE_KINDS, "kind of rule")
+    single_era = data.get("single_era", False)
+    if single_era and len(eras) != 1:
+        raise _fail(where, "single_era = true is about a target that speaks one era: name exactly one era in 'eras'")
 
     generators: tuple[str, ...] = ()
     count = 0
@@ -504,6 +509,7 @@ def load_case(path: str | Path) -> Case:
         eras=eras,
         handshake=handshake,
         exercises=exercises,
+        single_era=single_era,
         source=str(path),
     )
 

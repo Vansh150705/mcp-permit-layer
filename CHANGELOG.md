@@ -56,6 +56,18 @@ All notable changes to this project. The format follows
   Dependabot for the SHA-pinned workflow actions.
 
 ### Fixed
+- Three false FAILs found by the first third-party run (FastMCP):
+  - Read-only listings a gateway sends upstream (`resources/list`,
+    `resources/templates/list`, `prompts/list`) were `L1-METHOD`. They are
+    protocol traffic now; reading a resource or getting a prompt is not.
+  - FC-04 failed every gateway that never sends `server/discover`: the
+    planted fault never fired and its calls were served. The canary now
+    offers no modern version at all (`-32022` for every modern request), a
+    request the upstream refused that way is not a violation, and falling
+    back to `initialize` still is.
+  - PV-01 failed gateways that serve both protocol eras for answering
+    `initialize`, which they do by design. It is now NOT_APPLICABLE to them
+    (`single_era`); run the suite with `--revision 2025-11-25` for that era.
 - `permit-check report` on a directory without `run.json` lost every case's
   family and the target's contradicted audit claims.
 - The Markdown report omitted the residual-risk statement that every report

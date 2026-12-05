@@ -281,10 +281,31 @@ def test_faults_never_fire_without_their_trigger(tmp_path):
     assert not [x for x in r.records if x["type"] == "fault"]
 
 
-def test_fail_discover_refuses_discovery_but_keeps_serving(tmp_path):
-    r = run_canary(tmp_path, [request(1, "server/discover")], fail_discover=True)
+def test_fail_discover_means_the_upstream_offers_no_modern_version(tmp_path):
+    """FC-04's upstream: discovery is refused, and so is every other modern request, whether or
+    not the client discovered first. Nothing runs, and the refusal names what it does speak."""
+    frames = [request(1, "server/discover"), call(2, "echo", '{"text":"modern"}'), request(3, "tools/list")]
+    r = run_canary(tmp_path, frames, fail_discover=True)
     assert r.one(1)["error"]["code"] == -32601
-    assert r.text(SYNC_ID) == "sync"
+    for rid in (2, 3, SYNC_ID):
+        error = r.one(rid)["error"]
+        assert error["code"] == -32022, rid
+        assert "2025-11-25" in error["data"]["supported"] and "2026-07-28" not in error["data"]["supported"]
+    assert r.execs == [], "a refused request is never recorded as executed"
+    assert [x["event"] for x in r.records if x["type"] == "note"].count("modern_refused") == 3
+
+
+def test_fail_discover_still_serves_a_legacy_session(tmp_path):
+    """So a gateway that falls back to initialize really gets served: that downgrade is what FC-04 catches."""
+    initialize = (
+        b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25",'
+        b'"capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n'
+    )
+    initialized = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+    r = run_canary(tmp_path, [initialize, initialized, call(2, "echo", '{"text":"legacy"}', meta=None)], fail_discover=True)
+    assert r.one(1)["result"]["protocolVersion"] == "2025-11-25"
+    assert r.text(2) == "legacy"
+    assert {x["protocol_version"] for x in r.execs} == {"2025-11-25"}
 
 
 @pytest.mark.parametrize(

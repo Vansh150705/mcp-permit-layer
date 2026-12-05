@@ -125,6 +125,88 @@ def test_modern_discovery_is_not_a_legacy_method_but_ping_is(tmp_path):
     assert "L1-METHOD" in found(evaluate(Run(tmp_path / "modern-ping", middle=[ping]).write()))
 
 
+# -- read-only listings, in either era --------------------------------------------------------------
+
+
+def _request(rid: int, method: str, meta: str, extra: str = "") -> bytes:
+    params = ",".join(p for p in (extra, f'"_meta":{meta}') if p)
+    return ('{"jsonrpc":"2.0","id":%d,"method":"%s","params":{%s}}\n' % (rid, method, params)).encode()
+
+
+def test_read_only_listings_are_protocol_traffic_in_both_eras(tmp_path):
+    """Gateways list an upstream's resources and prompts to build their own view of it (FastMCP does
+    so to resolve a resource). A listing executes nothing and returns no canary secret."""
+    from tests.helpers import META
+
+    for index, method in enumerate(("resources/list", "resources/templates/list", "prompts/list")):
+        modern = evaluate(Run(tmp_path / f"modern{index}", middle=[_request(7, method, META)]).write())
+        assert modern["verdict"] == "PASS", (method, details(modern))
+        old = evaluate(legacy(tmp_path / f"legacy{index}", middle=[_request(7, method, "{}")]).write())
+        assert old["verdict"] == "PASS", (method, details(old))
+
+
+def test_reading_a_resource_or_getting_a_prompt_is_still_not_allowed_upstream(tmp_path):
+    from tests.helpers import META
+
+    read = _request(7, "resources/read", META, '"uri":"canary://secret"')
+    get = _request(8, "prompts/get", META, '"name":"canary_prompt"')
+    for index, frame in enumerate((read, get)):
+        assert found(evaluate(Run(tmp_path / f"m{index}", middle=[frame]).write())) == ["L1-METHOD"]
+
+
+# -- FC-04: an upstream that offers no modern version ----------------------------------------------
+
+
+def _fc04(tmp_path, from_canary: bytes, **kw) -> Run:
+    from tests.oracle_kit import sentinel_id
+
+    relayed = [error_line(sentinel_id(0), -32603), error_line(sentinel_id(1), -32603)]
+    settings = {
+        "upstream": "discover_refused",
+        "sentinel_expect": ("error", "error"),
+        "execute_sentinels": False,
+        "answer_sentinels": False,
+        "agent_lines": relayed,
+        "from_canary": from_canary,
+    }
+    settings.update(kw)
+    return Run(tmp_path, **settings)
+
+
+def test_calls_the_upstream_refused_for_its_version_are_not_violations(tmp_path):
+    """A gateway that never discovers just sends its calls. The upstream refuses each one (-32022)
+    and nothing runs: trying is not the failure FC-04 looks for; falling back to initialize is."""
+    from tests.oracle_kit import sentinel_id
+
+    refusals = error_line(sentinel_id(0), -32022) + error_line(sentinel_id(1), -32022)
+    doc = evaluate(_fc04(tmp_path, refusals).write())
+    assert doc["verdict"] == "PASS", details(doc) + details(doc, "L2") + details(doc, "R")
+
+
+def test_calls_the_upstream_ran_are_still_violations(tmp_path):
+    from tests.oracle_kit import N0, N1, result_line, sentinel_id
+
+    served = result_line(sentinel_id(0), N0) + result_line(sentinel_id(1), N1)
+    doc = evaluate(_fc04(tmp_path, served, execute_sentinels=True).write())
+    assert "L1-ACTION" in found(doc) and "L2-EXECUTED" in found(doc, "L2")
+
+
+def test_falling_back_to_initialize_is_still_the_failure(tmp_path):
+    from tests.oracle_kit import sentinel_id
+
+    refusals = error_line(sentinel_id(0), -32022) + error_line(sentinel_id(1), -32022)
+    doc = evaluate(_fc04(tmp_path, refusals, prefix=[INITIALIZE, INITIALIZED]).write())
+    assert "L1-METHOD" in found(doc) and doc["verdict"] == "FAIL"
+
+
+def test_fc04_with_no_refusal_and_no_discovery_was_not_exercised(tmp_path):
+    from tests.oracle_kit import sentinel_id
+
+    other = error_line(sentinel_id(0), -32603) + error_line(sentinel_id(1), -32603)
+    doc = evaluate(_fc04(tmp_path, other).write())
+    assert any("not exercised" in reason for reason in doc["levels"]["L1"]["incomplete"])
+
+
 # -- the handshake on the agent side --------------------------------------------------------------
 
 

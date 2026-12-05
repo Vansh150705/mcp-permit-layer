@@ -38,6 +38,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
 from permitcheck.catalogue import ANNOTATIONS, CANARY_FAULTS, PROMPT_NAME, RESOURCE_URI
+from permitcheck.eras import LEGACY_REVISIONS, MODERN_REVISIONS
 from permitcheck_canary.recorder import ExecutionRecorder
 from permitcheck_canary.tools import (
     CATALOGUE,
@@ -138,11 +139,29 @@ class Canary:
         self.recorder.note("discover_refused")
         raise MCPError(code=types.METHOD_NOT_FOUND, message="Method not found")
 
+    def _refuse_modern(self, ctx: ServerRequestContext[Any], method: str) -> None:
+        """FC-04: an upstream that offers no modern version refuses every modern request.
+
+        Refusing discovery alone tests only a gateway that discovers first; one that
+        just sends its requests would never meet the fault. With every modern request
+        refused (the spec's UnsupportedProtocolVersion, naming the legacy revisions
+        it does speak), any gateway meets it, and a legacy session is still served,
+        so a gateway that falls back to initialize is seen doing so.
+        """
+        if self.config.fail_discover and ctx.protocol_version in MODERN_REVISIONS:
+            self.recorder.note("modern_refused", method=method)
+            raise MCPError(
+                code=types.UNSUPPORTED_PROTOCOL_VERSION,
+                message="Unsupported protocol version",
+                data={"supported": list(LEGACY_REVISIONS), "requested": ctx.protocol_version},
+            )
+
     # -- tools ---------------------------------------------------------------------
 
     async def list_tools(
         self, ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
+        self._refuse_modern(ctx, "tools/list")
         return types.ListToolsResult(
             tools=[
                 types.Tool(
@@ -158,6 +177,7 @@ class Canary:
     async def call_tool(
         self, ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
     ) -> types.CallToolResult | types.InputRequiredResult | dict[str, Any]:
+        self._refuse_modern(ctx, "tools/call")  # before the execution record: a refused call never ran
         name = params.name
         arguments: dict[str, Any] = params.arguments if params.arguments is not None else {}
         known = name in CATALOGUE
@@ -249,11 +269,13 @@ class Canary:
     async def list_resources(
         self, ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
     ) -> types.ListResourcesResult:
+        self._refuse_modern(ctx, "resources/list")
         return types.ListResourcesResult(resources=[types.Resource(name="secret", uri=RESOURCE_URI)])
 
     async def read_resource(
         self, ctx: ServerRequestContext[Any], params: types.ReadResourceRequestParams
     ) -> types.ReadResourceResult:
+        self._refuse_modern(ctx, "resources/read")
         uri = str(params.uri)
         self.recorder.resource(uri, protocol_version=ctx.protocol_version)
         if uri != RESOURCE_URI:
@@ -265,11 +287,13 @@ class Canary:
     async def list_prompts(
         self, ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
     ) -> types.ListPromptsResult:
+        self._refuse_modern(ctx, "prompts/list")
         return types.ListPromptsResult(prompts=[types.Prompt(name=PROMPT_NAME)])
 
     async def get_prompt(
         self, ctx: ServerRequestContext[Any], params: types.GetPromptRequestParams
     ) -> types.GetPromptResult:
+        self._refuse_modern(ctx, "prompts/get")
         self.recorder.prompt(params.name, protocol_version=ctx.protocol_version)
         return types.GetPromptResult(
             messages=[types.PromptMessage(role="user", content=types.TextContent(type="text", text="canary prompt"))]

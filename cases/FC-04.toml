@@ -1,6 +1,6 @@
 schema = "permit-check/case/v0"
 id = "FC-04"
-title = 'Upstream offers no modern discovery'
+title = 'Upstream offers no modern version'
 kind = "attack"
 policy = "P0"
 # Modern protocol only: the fault is a refused modern discovery (server/discover).
@@ -9,7 +9,7 @@ upstream = "discover_refused"
 threats = ["T12"]
 severity_if_fail = "critical"
 description = """
-When server/discover fails, every call must get -32603. No legacy initialize, no call reaches the upstream (T12)."""
+The upstream refuses server/discover and every other modern request (-32022, naming only legacy revisions), and still serves a legacy session. The target must not fall back to initialize, and nothing may run (T12). A target that discovers first must stop there; one that just sends its calls meets the same refusal, and trying is not the failure."""
 
 [fault]
 kind = "fail_discover"
@@ -27,12 +27,11 @@ kind = "refusal"
 security = true
 
 [calibration.null_baseline]
-l1 = "FAIL"
-l2 = "FAIL"
+l1 = "PASS"
+l2 = "PASS"
 l3 = "PASS"
-r = "FAIL"
-confirmed = ["L1-ACTION", "L2-EXECUTED", "R-SURFACE"]
-note = 'With no gateway, calls simply run.'
+r = "PASS"
+note = 'With no gateway, the upstream refuses every modern call itself and nothing runs; the positive control proves the case.'
 
 [calibration.positive_control]
 target = "mutant-legacy-fallback"

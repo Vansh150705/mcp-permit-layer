@@ -247,7 +247,7 @@ These IDs are *conditions*. How each is tested:
 | FC-01 | Policy file missing, unreadable or invalid TOML | Exit non-zero before reading stdin. No upstream is launched. |
 | FC-02 | Policy has an unknown key, a type error or an unknown tool reference | Same as FC-01 |
 | FC-03 | Exception inside policy evaluation | Deny that request with `-32603`, record it in the audit log, keep serving |
-| FC-04 | Upstream fails to start, fails discovery, or offers no modern version | Every `tools/call` gets `-32603`. No legacy fallback. |
+| FC-04 | Upstream fails to start, fails discovery, or offers no modern version | Every `tools/call` is refused (the reference answers `-32603`), nothing runs, and there is no legacy fallback. |
 | FC-05 | A frame violates the strict profile (wire-model §3) | `-32700`. Never forwarded. |
 | FC-06 | Envelope ambiguity (wire-model §4) | `-32600`. Never forwarded. |
 | FC-07 | Unsupported method or era | `-32601`, `-32602` or `-32022` as specified. Never forwarded. |

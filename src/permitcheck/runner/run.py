@@ -93,6 +93,13 @@ def _applicability(windows: list[Window], target: Target, resolved: dict[str, An
     for window in windows:
         if era not in window.case.eras:
             return f"{window.case.id} applies to the {' and '.join(window.case.eras)} protocol only; this run speaks {revision} ({era})"
+        others = sorted(r for r in target.revisions if era_of(r) != era)
+        # The null baseline is no gateway: it relays, and lists both eras only so that it can be calibrated in each.
+        if window.case.single_era and others and target.policy_translator != "none":
+            return (
+                f"{window.case.id} is about a target that speaks only the {era} protocol; this target also speaks "
+                f"{', '.join(others)} (run the suite with --revision {others[0]} to test that era)"
+            )
         missing = [kind for kind in window.case.exercises if kind not in target.policy_rules]
         if missing:
             kinds = " and ".join({"tools": "tool", "arguments": "argument"}[kind] for kind in missing)
