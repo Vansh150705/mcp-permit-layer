@@ -88,9 +88,12 @@ uvx --from "mcp-permit-layer[canary] @ git+https://github.com/Vansh150705/mcp-pe
 `uv tool install` with the same requirement puts `permit-check` on your PATH
 instead. Add `@<commit>` to the URL to pin a version. This route resolves the
 dependencies afresh rather than from the hash-pinned locks; in CI, the
-[GitHub Action](#using-the-results-in-ci) installs from the locks. A suite of
-your own is still used when you pass `--suite-dir`, set `PERMITCHECK_HOME`, or
-run from its directory.
+[GitHub Action](#using-the-results-in-ci) installs from the locks.
+
+permit-check uses the suite that came with it unless you name another with
+`--suite-dir` or `PERMITCHECK_HOME`. It never takes one from the current
+directory, so running it inside a gateway's repository cannot swap in that
+repository's own `cases/` or `targets/`.
 
 ## Five-minute demonstration
 

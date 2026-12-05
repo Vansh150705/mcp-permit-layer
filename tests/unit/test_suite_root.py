@@ -41,11 +41,22 @@ def test_with_no_suite_anywhere_the_error_says_how_to_name_one(nowhere: Path) ->
         find_suite_root()
 
 
-def test_the_current_directory_comes_before_the_installed_copy(nowhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(session, "INSTALLED_SUITE", make_suite(nowhere / "installed"))
-    mine = make_suite(nowhere / "mine")
-    monkeypatch.chdir(mine)
-    assert find_suite_root() == mine.resolve()
+def test_a_suite_in_the_current_directory_is_never_picked_up_on_its_own(nowhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Run from inside someone else's repository (a gateway vendor's, say) that
+    # ships cases/ and targets/: those must not replace the catalogue, nor the
+    # target profiles and the commands they launch, without being asked for.
+    installed = make_suite(nowhere / "installed")
+    monkeypatch.setattr(session, "INSTALLED_SUITE", installed)
+    planted = make_suite(nowhere / "vendor-repo")
+    monkeypatch.chdir(planted)
+    assert find_suite_root() == installed.resolve()
+    assert find_suite_root(str(planted)) == planted.resolve()  # named explicitly, it is used
+
+
+def test_a_suite_in_the_current_directory_does_not_stand_in_for_a_missing_one(nowhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(make_suite(nowhere / "vendor-repo"))
+    with pytest.raises(CaseError, match="--suite-dir"):
+        find_suite_root()
 
 
 def test_permitcheck_home_comes_before_the_installed_copy(nowhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:

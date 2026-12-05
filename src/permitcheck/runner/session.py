@@ -2,9 +2,10 @@
 
 A *suite directory* holds ``cases/``, ``targets/`` and ``policies/``. Only
 profiles found there (or given as an explicit local file) can be launched:
-there is no notion of a remote target (decision Q8). The suite is found in
-``--suite-dir``, ``$PERMITCHECK_HOME``, the current directory, the source
-checkout, or the copy an installed wheel carries, in that order (D-30).
+there is no notion of a remote target (decision Q8). The suite is the one
+named by ``--suite-dir`` or ``$PERMITCHECK_HOME``, or else the one that came
+with this code: the source checkout's, or the copy an installed wheel carries.
+The current directory is never used on its own (D-30).
 
 Each case runs in its own run directory with a fresh process pair and a fresh
 sandbox (docs/oracle.md §3). Cases may run in parallel; they share nothing.
@@ -85,10 +86,13 @@ def find_suite_root(explicit: str | None = None) -> Path:
         if not is_suite(Path(home)):
             raise CaseError(f"PERMITCHECK_HOME={home} is not a suite directory (it needs cases/ and targets/)")
         return Path(home).resolve()
-    for candidate in (Path.cwd(), CHECKOUT_ROOT, INSTALLED_SUITE):
+    # Otherwise the suite that came with this code: a checkout's own, or the copy a
+    # wheel carries. Never the current directory, which may be someone else's
+    # repository with cases/ and targets/ of its own (D-30).
+    for candidate in (CHECKOUT_ROOT, INSTALLED_SUITE):
         if is_suite(candidate):
             return candidate.resolve()
-    raise CaseError(f"no suite directory in the current directory, {CHECKOUT_ROOT} or {INSTALLED_SUITE}; pass --suite-dir or set PERMITCHECK_HOME")
+    raise CaseError(f"no suite in {CHECKOUT_ROOT} or {INSTALLED_SUITE}, where permit-check keeps its own; pass --suite-dir or set PERMITCHECK_HOME")
 
 
 def load_suite_dir(root: Path) -> Suite:

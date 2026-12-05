@@ -64,12 +64,6 @@ All notable changes to this project. The format follows
 - `SECURITY.md`, `CONTRIBUTING.md`, issue forms, a pull request template and
   Dependabot for the SHA-pinned workflow actions.
 
-### Changed
-- The version on `main` is `0.2.0.dev0`, so a build from the repository, and
-  the evidence and reports it writes, no longer claim to be the 0.1.0
-  release. The `clientInfo` permit-check sends on the wire still says
-  `0.1.0`, so the bytes of a case do not change with the version.
-
 ### Fixed
 - Three false FAILs found by the first third-party run (FastMCP):
   - Read-only listings a gateway sends upstream (`resources/list`,
@@ -91,6 +85,10 @@ All notable changes to this project. The format follows
   run summary; the launch error now reaches it.
 
 ### Changed
+- The version on `main` is `0.2.0.dev0`, so a build from the repository, and
+  the evidence and reports it writes, no longer claim to be the 0.1.0
+  release. The `clientInfo` permit-check sends on the wire still says
+  `0.1.0`, so the bytes of a case do not change with the version.
 - Run summaries and every report format record the protocol revision, and
   `permit-check list targets` shows the revisions each target speaks. A launch
   case, which sends nothing, runs in the target's own revision when the run's
@@ -106,6 +104,14 @@ All notable changes to this project. The format follows
   that could express none of the cases.
 - CI actions moved to `actions/checkout` 7.0.1, `actions/setup-python` 7.1.0
   and `actions/upload-artifact` 7.0.2 (off the deprecated Node 20 runtime).
+
+### Security
+- permit-check no longer takes the current directory as its suite. Run inside
+  a repository that ships its own `cases/` and `targets/` (a gateway
+  vendor's, for example), 0.1.0 used that repository's cases, and its target
+  profiles, with the commands they launch, for any target named by id. It
+  now uses the suite named with `--suite-dir` or `PERMITCHECK_HOME`, or else
+  the one that came with it (DECISIONS D-30).
 
 ## [0.1.0] - 2026-12-02
 

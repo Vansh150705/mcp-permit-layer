@@ -327,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def common(p: argparse.ArgumentParser, *, runs: bool) -> None:
-        p.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/ (default: $PERMITCHECK_HOME, the current directory, the source checkout, or the suite installed with permit-check)")
+        p.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/ (default: $PERMITCHECK_HOME, else the suite that came with permit-check; never the current directory)")
         p.add_argument("--json", action="store_true", help="print machine-readable JSON instead of text")
         if runs:
             p.add_argument("--out", help="directory for evidence (default: runs/<run-id>); must be empty or absent")
