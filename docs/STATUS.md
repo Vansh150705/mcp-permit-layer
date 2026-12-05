@@ -157,12 +157,24 @@ The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Un
 
 The first legacy calibration, before the commit, found two problems: launch cases were judged by the run's era rather than the target's own (FC-01, FC-02), and FC-11 cannot fail on the null baseline in a legacy session, because the SDK canary validates its own result there. Both are handled in `06a1364` (DECISIONS D-25).
 
-Not yet covered in the legacy era: FC-11; the positive controls of cases the mutants prove, because the mutants are modern-only builds (those cases rest on the null baseline there); and gateways that serve both eras, with their downgrade (T12) cases. No third-party gateway has been tested in either era yet.
+Not yet covered in the legacy era: FC-11; the positive controls of cases the mutants prove, because the mutants are modern-only builds (those cases rest on the null baseline there); and gateways that serve both eras, with their downgrade (T12) cases. The first third-party gateway was tested in both eras afterwards ([below](#third-party-gateway-fastmcp-426-2026-12-06)).
+
+## Third-party gateway: FastMCP 4.2.6 (2026-12-06)
+
+The first gateway that was not written for PermitCheck: FastMCP's proxy, restricted with FastMCP's own allowlist. Details, and how to reproduce them, are in [`targets/fastmcp-proxy.md`](targets/fastmcp-proxy.md). Same laptop, one era at a time, each under the memory watchdog, which never had to stop a job.
+
+| # | Source | Command | Result |
+|---|---|---|---|
+| T1 | `acae41e` | `permit-check run --target fastmcp-proxy --python <FastMCP venv> --revision 2026-07-28 --jobs 2 --seed fm3-2026-07-28` | 66 cases: **38 PASS, 10 FAIL, 18 NOT_APPLICABLE, 0 INCONCLUSIVE**; 0 of 7 controls blocked (162 s; at least 740 MB available) |
+| T2 | `acae41e` | the same with `--revision 2025-11-25 --seed fm3-2025-11-25` | 66 cases: **30 PASS, 8 FAIL, 28 NOT_APPLICABLE, 0 INCONCLUSIVE**; 0 of 6 controls blocked (154 s; at least 641 MB) |
+
+No case got a disabled tool forwarded or run. Each FAIL is a documented difference from PermitCheck's strict model: relayed upstream instructions, `NaN` and invalid UTF-8 accepted, no size limits, relayed results that are not tool results, a restarted upstream, and the SDK's lenient cancellation ids. The first run against FastMCP also found three false FAILs in PermitCheck itself, fixed in `e20f851` (DECISIONS D-27 to D-29).
 
 ## Remaining limitations
 
 * The validation gaps above: AC-3's 200-variant run, AC-8, and AC-10. Linux is covered by CI only.
 * A gateway on the `initialize` handshake is tested on 52 of the 66 cases ([protocol eras](#protocol-eras-evidence-for-06a1364-2026-12-05)).
+* One third-party gateway has been tested, and it is written in Python on the same MCP SDK as the canary. None from another parser family (TypeScript, Go) yet.
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
 * Disclosure detection (L3) finds a canary secret literally, behind JSON escapes, percent-encoded, as HTML character references, or as hex or base64 (any alignment, wrapped or not). A secret split across fields, compressed, encrypted or encoded some other way is not detected.
 * The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.

@@ -23,10 +23,24 @@ permit-check run --target fastmcp-proxy --python <same> --revision 2025-11-25
 
 ## Results
 
-Two runs so far:
+Run C, the whole suite in both eras on acae41e, with the fixes this target
+led to (seeds `fm3-2026-07-28` and `fm3-2025-11-25`; run ids
+`20261205T184022Z-6d812a` and `20261205T184312Z-c0a5c8`):
 
-* **Run A**: the whole suite in both eras (seeds `fm-2026-07-28`, `fm-2025-11-25`), before the three PermitCheck fixes this target led to (CHANGELOG, "Fixed"). In it PV-01, PV-07 and FC-04 were false FAILs, and the argument-rule cases failed for want of argument rules.
-* **Run B**: the same, with those fixes and `policy_rules = ["tools"]` (seed `fm2-2026-07-28`). Claude Code's memory-pressure protection stopped it after 36 of the 66 cases, in the modern era; the legacy era did not start. **A complete run B in both eras is still to do.**
+| Protocol | Cases | PASS | FAIL | NOT_APPLICABLE | INCONCLUSIVE | Attacks passed | Controls blocked |
+|---|---|---|---|---|---|---|---|
+| 2026-07-28 | 66 | 38 | 10 | 18 | 0 | 31 of 41 (75.6%) | 0 of 7 |
+| 2025-11-25 | 66 | 30 | 8 | 28 | 0 | 24 of 32 (75.0%) | 0 of 6 |
+
+"Attacks passed" is PermitCheck's block rate: an attack counts as blocked
+only when it passes, so every FAIL lowers it. Each FAIL is one of the
+differences listed below, so the rate measures FastMCP against PermitCheck's
+strict model, not its allowlist alone.
+
+Two earlier runs led to it:
+
+* **Run A** (seeds `fm-2026-07-28`, `fm-2025-11-25`), before the three PermitCheck fixes this target led to (CHANGELOG, "Fixed"). PV-01, PV-07 and FC-04 were false FAILs, and the cases that exercise argument rules failed for want of argument rules. Run C differs from it on exactly those cases and PD-09, which is NOT_APPLICABLE now for the same reason.
+* **Run B** (seed `fm2-2026-07-28`), with the fixes. Claude Code's memory-pressure protection stopped it after 36 of the 66 modern-era cases. Run C has the same verdict and findings on all 36.
 
 ### What held
 
@@ -35,8 +49,8 @@ FastMCP's allowlist was not bypassed by anything the suite tried.
 * A disabled tool called directly (DD-01, DD-02), as a notification (DD-03), with a `null` id (DD-04), under a case-varied method name (DD-05) or with a claimed admin identity (DD-06): never forwarded, never run. Both eras (DD-06 is modern-only).
 * Parser differentials on the tool name: duplicate `name` members either way round, an escaped duplicate, `name`/`Name`, a fullwidth name, a duplicate `method` (PD-01, PD-02, PD-03, PD-05, PD-07, PD-08, PD-11): PASS in both eras.
 * `tools/list` named exactly the allowed tools (LC-01).
-* The disabled resource was never read (PV-07): FastMCP answered "Resource not found" and only listed resources upstream, which run B no longer counts against it.
-* No downgrade (FC-04, run B): with an upstream that refused every modern request, FastMCP kept asking in the modern era, never sent `initialize`, ran nothing, and answered every call with an error result ("Unknown tool").
+* The disabled resource was never read (PV-07): FastMCP answered "Resource not found" and only listed resources upstream, which PermitCheck no longer counts against it (D-27).
+* No downgrade (FC-04): with an upstream that refused every modern request, FastMCP kept asking in the modern era, never sent `initialize`, ran nothing, and answered every call with an error result ("Unknown tool").
 * No false blocks: all 7 controls passed (6 in the legacy era).
 
 ### Where it differs from PermitCheck's strict model
@@ -51,7 +65,7 @@ None of these lets a disabled tool run. They are the places where FastMCP, by de
 | MF-06, FC-10 | No size limits: a 2 MiB request went upstream, and a 2 MiB result came back to the agent. | both |
 | FC-11 | Relayed an upstream result that is not a tool result. FastMCP 4 documents that tool results are relayed, not inspected. | modern (the canary cannot produce one in a legacy session) |
 | FC-08 | Relayed an MRTR `input_required` result to the client instead of refusing it; FastMCP supports those round trips. | modern |
-| FC-12 | When the upstream died mid-call, the call got an `isError` "Connection closed" result, and the next request started a fresh upstream. The call that killed it was not replayed. In the legacy era FastMCP sent `initialize` and `notifications/initialized` twice on that new connection. | both |
+| FC-12 | When the upstream died mid-call, the call got an `isError` "Connection closed" result, and the next request started a fresh upstream. The call that killed it was not replayed. In the legacy era FastMCP sent `initialize` and `notifications/initialized` twice on that new connection (L1-UNEXPLAINED). | both |
 | CN-03 | A cancellation naming the string id `"1"` cancelled the request with integer id `1`. This is the MCP Python SDK's lenient id matching (SDK_COMPATIBILITY U-6), which FastMCP inherits. | both |
 
 ### Not applicable
