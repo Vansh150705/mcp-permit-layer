@@ -327,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def common(p: argparse.ArgumentParser, *, runs: bool) -> None:
-        p.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/ (default: $PERMITCHECK_HOME, the current directory, or the source checkout)")
+        p.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/ (default: $PERMITCHECK_HOME, the current directory, the source checkout, or the suite installed with permit-check)")
         p.add_argument("--json", action="store_true", help="print machine-readable JSON instead of text")
         if runs:
             p.add_argument("--out", help="directory for evidence (default: runs/<run-id>); must be empty or absent")
@@ -377,7 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     lister = sub.add_parser("list", help="list the cases, targets or policies of the suite")
     lister.add_argument("what", choices=("cases", "targets", "policies"))
-    lister.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/")
+    lister.add_argument("--suite-dir", help="directory holding cases/, targets/ and policies/ (default: as for run)")
     lister.set_defaults(func=cmd_list)
 
     fuzz = sub.add_parser("fuzz", help="byte-level mutation fuzzing of a target in supervised worker batches", description="Send G-BYTES mutations of seed frames to a target. Batches that are not clean are re-run one window at a time in fresh process pairs.")

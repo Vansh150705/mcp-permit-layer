@@ -1,0 +1,7 @@
+# The suite is not package data: it lives at the repository root, and
+# setup.py copies it into the wheel. The sdist must carry it, so that a wheel
+# built from the sdist has it too.
+graft cases
+graft policies
+graft targets
+global-exclude *.py[cod]

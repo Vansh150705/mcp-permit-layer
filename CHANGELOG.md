@@ -7,6 +7,11 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- An installed permit-check carries its suite. A wheel built from the
+  repository includes `cases/`, `policies/` and `targets/` as
+  `permitcheck/suite`, and permit-check uses that copy when it finds no other
+  suite, so `uvx` or `uv tool install` from the Git URL runs without a
+  checkout (README, "Without a checkout").
 - Gateways that open each connection with the `initialize` handshake (MCP
   2025-11-25 and earlier) can be tested. A target profile lists the protocol
   revisions it speaks (`[supports] revisions`), and `run`, `calibrate` and

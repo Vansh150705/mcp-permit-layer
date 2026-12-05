@@ -42,6 +42,8 @@ permit-check = "permitcheck.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+# setup.py adds the suite (cases/, policies/, targets/) to the wheel as
+# permitcheck/suite, so an installed permit-check needs no checkout (D-30).
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

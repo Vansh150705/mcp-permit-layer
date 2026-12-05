@@ -69,6 +69,24 @@ uv pip install --python .venv/bin/python --no-deps -e .
 package needs only the standard library; the canary needs `canary.lock`, the
 reference gateway `gateway.lock`.
 
+### Without a checkout
+
+An installed permit-check carries its suite (the cases, the target profiles
+and the policy), so it runs from any directory. To test your own gateway
+without cloning, run it with the canary's dependencies:
+
+```text
+uvx --from "mcp-permit-layer[canary] @ git+https://github.com/Vansh150705/mcp-permit-layer" permit-check list cases
+uvx --from "mcp-permit-layer[canary] @ git+https://github.com/Vansh150705/mcp-permit-layer" permit-check run --target ./my-gateway.toml
+```
+
+`uv tool install` with the same requirement puts `permit-check` on your PATH
+instead. Add `@<commit>` to the URL to pin a version. This route resolves the
+dependencies afresh rather than from the hash-pinned locks; in CI, the
+[GitHub Action](#using-the-results-in-ci) installs from the locks. A suite of
+your own is still used when you pass `--suite-dir`, set `PERMITCHECK_HOME`, or
+run from its directory.
+
 ## Five-minute demonstration
 
 The *lying* demonstration gateway tells the agent "Unknown tool" and writes

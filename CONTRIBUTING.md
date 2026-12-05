@@ -33,6 +33,11 @@ catalogue and runs it against the reference gateway.
   and the mutant. The case format is in [`docs/oracle.md`](docs/oracle.md).
 * **Keep the oracle independent of the reference gateway.** The independence
   tests in `tests/independence` exist to catch the two sharing code or bugs.
+* **The suite ships inside the package.** `setup.py` copies `cases/`,
+  `policies/` and `targets/` into the wheel, and `MANIFEST.in` into the sdist.
+  Anything new the suite needs at run time must be under one of them.
+  `tests/integration/test_packaging.py` checks that a built wheel carries the
+  suite unchanged and runs from outside a checkout.
 
 ## Good first contributions
 

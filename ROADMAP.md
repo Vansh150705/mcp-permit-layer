@@ -68,9 +68,8 @@ These decide whether PermitCheck can be used on real deployments.
 
 ## 5. Easier to use
 
-* An installable package that carries the suite, so
-  `uvx --from git+https://github.com/Vansh150705/mcp-permit-layer permit-check`
-  works without a checkout, and later a PyPI release.
+* A PyPI release. An install from the repository already carries the suite
+  and runs without a checkout (README, "Without a checkout").
 * Results export to mcp-defense-bench (oracle §11).
 
 ## Not planned
