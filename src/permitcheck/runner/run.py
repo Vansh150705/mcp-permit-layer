@@ -28,6 +28,7 @@ import os
 import platform
 import subprocess
 import sys
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from permitcheck.evidence.chain import ChainWriter, b64, unb64
 from permitcheck.evidence.manifest import write_manifest
 from permitcheck.evidence.snapshot import take_snapshot
 from permitcheck.oracle.evaluate import evaluate
+from permitcheck.runner.http_driver import HttpDriver
 from permitcheck.runner.launch import LaunchError, minimal_env, module_argv, resolve_argv
 from permitcheck.runner.pacing import Pacing
 from permitcheck.runner.policy import Inexpressible, TranslatorError, translate
@@ -91,6 +93,8 @@ def _applicability(windows: list[Window], target: Target, resolved: dict[str, An
     if revision not in target.revisions:
         return f"target does not support protocol revision {revision} (its profile lists {', '.join(target.revisions)})"
     for window in windows:
+        if target.transport not in window.case.transports:
+            return f"{window.case.id} applies over {' and '.join(window.case.transports)} only; this target is reached over {target.transport}"
         if era not in window.case.eras:
             return f"{window.case.id} applies to the {' and '.join(window.case.eras)} protocol only; this run speaks {revision} ({era})"
         others = sorted(r for r in target.revisions if era_of(r) != era)
@@ -111,6 +115,23 @@ def _applicability(windows: list[Window], target: Target, resolved: dict[str, An
     if fault is not None and fault["kind"] not in target.faults:
         return f"target cannot inject the {fault['kind']!r} fault (reference-only test hook)"
     return None
+
+
+_PORTS_LOCK = threading.Lock()
+_PORTS_GIVEN: set[int] = set()
+
+
+def free_port() -> int:
+    """A loopback port nothing listens on, never handed out twice in this process (cases run in parallel)."""
+    with _PORTS_LOCK:
+        for _ in range(100):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            if port not in _PORTS_GIVEN:
+                _PORTS_GIVEN.add(port)
+                return port
+    raise OSError("no free loopback port")
 
 
 def _target_argv(target: Target, cfg: RunConfig, paths: dict[str, str], fault: dict[str, str] | None, upstream: list[str]) -> list[str]:
@@ -278,13 +299,21 @@ def execute(
     # The command that starts the tapped canary. Only its arguments exist yet; a command
     # translator may write it into the target's own configuration.
     upstream = module_argv("permitcheck.tap", str(run_dir / "tap.json"), python=cfg.canary_python)
+    # Over HTTP the target listens on a port the runner picks; its profile names the endpoint (D-32).
+    listen: dict[str, Any] | None = None
+    if target.transport == "http":
+        port = free_port()
+        listen = {"host": "127.0.0.1", "port": port, "url": target.http_url.replace("{port}", str(port))}
+        lifecycle["http"] = dict(listen)
 
     # -- applicability: decided before anything is launched --------------------------
     reason = _applicability(windows, target, resolved)
     policy_file: Path | None = None
     if reason is None:
         try:
-            policy_file = translate(target, policy, run_dir, resolved["plan"]["launch_policy"], upstream=upstream, python=str(cfg.python))
+            policy_file = translate(
+                target, policy, run_dir, resolved["plan"]["launch_policy"], upstream=upstream, python=str(cfg.python), listen=listen
+            )
         except Inexpressible as exc:
             reason = str(exc)
         except TranslatorError as exc:
@@ -324,6 +353,7 @@ def execute(
         "policy_file": str(policy_file) if policy_file else "",
         "audit_dir": str(audit),
         "hmac_key_file": str(run_dir / "hmac.key"),
+        "port": str(listen["port"]) if listen else "",
     }
     try:
         argv = resolve_argv(_target_argv(target, cfg, paths, resolved["plan"]["gateway_fault"], upstream))
@@ -331,7 +361,7 @@ def execute(
             argv,
             env=minimal_env(target.env_passthrough),
             cwd=work,
-            stdin=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if listen else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -348,7 +378,11 @@ def execute(
         forced.set()
         tree.terminate()
 
-    driver = Driver(tree, resolved, evidence, run_dir / "gut.stderr.log")
+    driver: Driver | HttpDriver
+    if listen is not None:
+        driver = HttpDriver(tree, resolved, evidence, run_dir, listen["url"], timeout_s=(limits["case_ms"] + limits["exit_ms"]) / 1000)
+    else:
+        driver = Driver(tree, resolved, evidence, run_dir / "gut.stderr.log")
     watchdog = threading.Timer((limits["case_ms"] + limits["exit_ms"]) / 1000, expire)
     watchdog.daemon = True
     watchdog.start()
@@ -366,10 +400,22 @@ def execute(
             driver.close_stdin()
         else:
             budget = time.monotonic() + limits["case_ms"] / 1000
-            driver.run_steps(budget)
+            if isinstance(driver, HttpDriver):
+                # Nothing is sent before the target listens: its start-up is not part of any step.
+                started = time.monotonic()
+                ready = driver.wait_ready(min(budget, started + limits["startup_ms"] / 1000))
+                lifecycle["http"].update(ready=ready, ready_ms=round((time.monotonic() - started) * 1000, 1))
+                if not ready:
+                    driver.aborted = "the target never accepted connections on its port"
+            if driver.aborted is None:
+                driver.run_steps(budget)
             if driver.aborted is None:
                 driver.await_expected_responses(budget)
             driver.close_stdin()
+        if listen is not None and tree.proc.poll() is None:
+            # A server never sees its input end: stop it as a person would, so that the tap
+            # sees its input end and closes its record (supervisor.interrupt, D-32).
+            lifecycle["http"]["interrupted"] = tree.interrupt()
         if not tree.wait_quiescent(limits["exit_ms"] / 1000):
             expire()
             tree.wait_quiescent(10)

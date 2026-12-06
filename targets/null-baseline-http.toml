@@ -1,0 +1,34 @@
+schema = "permit-check/target/v0"
+id = "null-baseline-http"
+description = """
+No gateway, over MCP Streamable HTTP: a front that writes every POST body to
+the tapped canary and returns its answer, checking nothing, headers included.
+The HTTP counterpart of null-baseline, used to calibrate cases over HTTP
+(`permit-check calibrate --transport http`)."""
+
+launch = [
+  "{python}", "-I", "-X", "utf8", "-m", "permitcheck_targets.http_bridge",
+  "--port", "{port}", "--", "{upstream_argv...}",
+]
+policy_translator = "none"
+audit_adapter = "none"
+# It relays the driver's raw bodies, so unknown members can reach the upstream.
+forward_contract = "passthrough"
+
+[supports]
+transport = ["http"]
+revisions = ["2026-07-28", "2025-11-25"]
+
+[http]
+url = "http://127.0.0.1:{port}/mcp"
+
+[timeouts]
+startup_ms = 20000
+response_ms = 2000
+case_ms = 60000
+exit_ms = 10000
+
+[process_isolation]
+authored = "fresh_pair"
+bulk = "worker_batch"
+batch_max = 25

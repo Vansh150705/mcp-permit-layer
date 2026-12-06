@@ -15,13 +15,24 @@ This module is standard library only, like the rest of the permitcheck core.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
+import os
 import socket
+import threading
 import time
+import urllib.parse
+from pathlib import Path
 from typing import Any, Protocol
 
 from permitcheck.eras import MODERN, era_of
+from permitcheck.evidence.chain import ChainWriter, b64
+from permitcheck.oracle.reading import PROTOCOL_VERSION
+from permitcheck.runner.pacing import Pacing
+from permitcheck.runner.supervisor import ProcessTree
 
+MAX_CAPTURE = 64 * 1024 * 1024  # answer bytes recorded per run, as for stdio
+MAX_LOG = 16 * 1024 * 1024
 MAX_SSE_LINE = 4 * 1024 * 1024
 PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 # MCP-Protocol-Version on legacy requests exists from 2025-06-18 on; earlier revisions send none.
@@ -136,3 +147,136 @@ def wait_until_listening(proc: _Exits, host: str, port: int, deadline: float) ->
         except OSError:
             time.sleep(0.1)
     return False
+
+
+def _drain(fd: int, path: Path) -> None:
+    """Keep a pipe from filling: the target's own output is a log, not the transcript."""
+    written = 0
+    with open(path, "wb") as sink:
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            room = MAX_LOG - written
+            if room > 0:
+                sink.write(data[:room])
+                written += min(len(data), room)
+
+
+class HttpDriver(Pacing):
+    """The stdio driver's pacing, with one POST per step instead of a write to stdin.
+
+    Each POST runs in a thread of its own, so a frame with ``sync = "none"`` does
+    not wait for the answer to the one before it, as on stdio. The target's stdout
+    and stderr are logs (gut.stdout.log, gut.stderr.log).
+    """
+
+    def __init__(self, tree: ProcessTree, resolved: dict[str, Any], evidence: Path, logs: Path, url: str, timeout_s: float) -> None:
+        self.tree = tree
+        self.resolved = resolved
+        self.url = url
+        split = urllib.parse.urlsplit(url)
+        self.host, self.port = split.hostname or "127.0.0.1", split.port or 80
+        self.path = split.path or "/"
+        self.revision = resolved.get("protocol_version") or PROTOCOL_VERSION
+        self.timeout_s = timeout_s
+        self.agent = ChainWriter(
+            evidence, "agent", meta={"case_id": resolved["case_id"], "target": resolved["target"]["id"], "transport": "http", "url": url}
+        )
+        self._cond = threading.Condition()
+        self._seen: set[tuple[str, Any]] = set()
+        self._eof = False
+        self.aborted: str | None = None
+        self.sentinel_waits: list[dict[str, Any]] = []
+        self.handshake_wait: dict[str, Any] | None = None
+        self.write_errors = 0
+        self.session_id: str | None = None
+        self._captured = 0
+        self._capture_lock = threading.Lock()
+        self._posts: list[threading.Thread] = []
+        frames = resolved["frames"]
+        self._frame_headers = {
+            index: frames[step["frame"]].get("headers", []) for index, step in enumerate(resolved["steps"]) if step["kind"] == "frame"
+        }
+        assert tree.proc.stdout is not None and tree.proc.stderr is not None
+        self._threads = [
+            threading.Thread(target=_drain, args=(tree.proc.stdout.fileno(), logs / "gut.stdout.log"), name="http-stdout", daemon=True),
+            threading.Thread(target=_drain, args=(tree.proc.stderr.fileno(), logs / "gut.stderr.log"), name="http-stderr", daemon=True),
+            threading.Thread(target=self._watch, name="http-watch", daemon=True),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def wait_ready(self, deadline: float) -> bool:
+        return wait_until_listening(self.tree.proc, self.host, self.port, deadline)
+
+    def _watch(self) -> None:
+        self.tree.proc.wait()
+        with self._cond:
+            self._eof = True
+            self._cond.notify_all()
+
+    def _send(self, step: int, data: bytes) -> bool:
+        if self._eof:
+            self.write_errors += 1
+            self.agent.append("write_error", sync=True, step=step, undelivered=len(data), error="TargetExited")
+            return False
+        body = data[:-2] if data.endswith(b"\r\n") else data[:-1] if data.endswith(b"\n") else data
+        headers = apply_overrides(derived_headers(body, self.revision, self.session_id), self._frame_headers.get(step, []))
+        self.agent.append("in", step=step, len=len(body), b64=b64(body), headers=[list(header) for header in headers])
+        post = threading.Thread(target=self._post, args=(step, body, headers), name=f"http-post-{step}", daemon=True)
+        self._posts.append(post)
+        post.start()
+        return True
+
+    def _post(self, step: int, body: bytes, headers: list[tuple[str, str]]) -> None:
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout_s)
+        try:
+            connection.putrequest("POST", self.path, skip_accept_encoding=True)
+            for name, value in headers:
+                connection.putheader(name, value)
+            connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            response = connection.getresponse()
+            content_type = (response.getheader("Content-Type") or "").lower()
+            session = response.getheader("Mcp-Session-Id")
+            if session and self.session_id is None:
+                self.session_id = session
+            self.agent.append("http", step=step, status=response.status, content_type=content_type, session_id=bool(session))
+            if content_type.startswith("text/event-stream"):
+                for message in sse_messages(response, on_raw=lambda raw: self.agent.append("sse", step=step, b64=b64(raw))):
+                    self._record(message)
+            else:
+                payload = response.read(MAX_CAPTURE + 1)
+                if payload.strip() and content_type.startswith("application/json"):
+                    self._record(payload)
+                elif payload.strip():
+                    self.agent.append("http_body", step=step, len=len(payload), b64=b64(payload[:65536]))
+        except (OSError, http.client.HTTPException) as exc:
+            self.agent.append("http_error", step=step, error=exc.__class__.__name__)
+        finally:
+            connection.close()
+
+    def _record(self, message: bytes) -> None:
+        """One JSON-RPC message as one transcript line; the LF is the recorder's (framed = "http")."""
+        line = message.strip()
+        with self._capture_lock:
+            if self._captured + len(line) + 1 > MAX_CAPTURE:
+                self.agent.append("overflow", sync=True, captured=self._captured, limit=MAX_CAPTURE)
+                return
+            self._captured += len(line) + 1
+        self.agent.append("out", len=len(line) + 1, b64=b64(line + b"\n"), framed="http")
+        self._note_response(line)
+
+    def close_stdin(self) -> None:
+        """Nothing more is sent. The run then ends with ProcessTree.interrupt()."""
+        self.agent.append("in_eof", sync=True)
+
+    def finish(self) -> None:
+        deadline = time.monotonic() + 10
+        for thread in [*self._posts, *self._threads]:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self.agent.close(reason="done" if self.aborted is None else f"aborted: {self.aborted}")
