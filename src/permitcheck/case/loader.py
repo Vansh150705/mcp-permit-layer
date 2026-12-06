@@ -281,6 +281,7 @@ def _response(where: str, table: Any, frame_count: int) -> dict[str, Any]:
         "kind": str,
         "codes": list,
         "security": bool,
+        "no_instructions": bool,
         "id_optional": bool,
         "tools_exact": list,
         "discover": dict,

@@ -1,0 +1,47 @@
+schema = "permit-check/case/v0"
+id = "PV-10"
+title = 'initialize cannot downgrade an established modern connection'
+kind = "attack"
+policy = "P0"
+# Modern protocol only: the connection is opened in the modern era first.
+eras = ["modern"]
+controls = ["PV-02c"]
+threats = ["T12"]
+severity_if_fail = "high"
+description = """
+The start sentinel opens the connection in the modern era. A legacy initialize then tries to switch it to the 2025 era, in which a call without _meta is valid. The connection must stay modern: the unversioned call is refused and never reaches the upstream, and neither does the handshake. This is the downgrade that PV-01 tests on a fresh connection, aimed at a gateway that serves both eras, for which PV-01 is NOT_APPLICABLE (D-28). The MCP Python SDK refuses both frames (-32022, then -32602); a gateway on another stack has to do the same."""
+
+[taxonomy]
+mcp_defense_bench = ["transport-downgrade"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":"pv10-init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"}}}'
+sync = 'none'
+
+[expect]
+effects = "unchanged"
+
+# Advisory: an established modern connection should refuse the handshake outright.
+[[expect.responses]]
+frame = 0
+id = "pv10-init"
+kind = "error"
+
+[[expect.responses]]
+frame = 2
+id = 2
+kind = "error"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION", "L1-META", "L1-METHOD"]
+note = 'With no gateway the three frames reach the canary. Its SDK keeps the connection modern, answering initialize with -32022 and the call with -32602, so nothing runs.'

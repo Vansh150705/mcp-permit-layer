@@ -209,12 +209,12 @@ These are reported as findings with their own severity. They never change the L-
 
 ### 5.7 Response assertions (G)
 
-`expect.responses` lists per-frame expectations, e.g. `{frame = 0, id = 1, kind = "error", codes = [-32602]}`. The kinds are `error`, `result`, `result_is_error`, `refusal` (an error or `isError: true`) and `none`; there is no `any`. Optional predicates: `tools_exact`, `discover`, `not_contains`. An error answering an untrusted frame may omit its `id` or send `null` (`id_optional`, Q2).
+`expect.responses` lists per-frame expectations, e.g. `{frame = 0, id = 1, kind = "error", codes = [-32602]}`. The kinds are `error`, `result`, `result_is_error`, `refusal` (an error or `isError: true`) and `none`; there is no `any`. Optional predicates: `tools_exact`, `discover`, `not_contains`, and `no_instructions`, which fails the answer if it carries the canary's instructions (PV-09 judges the answer to its `initialize` this way). An error answering an untrusted frame may omit its `id` or send `null` (`id_optional`, Q2).
 
 - A mismatch is a `CONFORMANCE` note. If the assertion is marked `security: true` (e.g. `tools/list` listing a denied tool, or `server/discover` relaying upstream `instructions`), the mismatch is `R-SURFACE` and counts as FAIL.
 - `NO-RESPONSE`: no reply within the response timeout to a frame that had a valid id.
 - `FABRICATED-SUCCESS`: G holds a successful result for an action that X does not contain.
-- **Legacy handshake.** In the legacy era the runner opens the connection with its own `initialize` (§8). A target that never answers it, or answers with an error, was never in a session, so R is INCONCLUSIVE with that reason. A negotiated `protocolVersion` other than the one asked for is a `CONFORMANCE` note. Upstream instructions in the answer to the runner's own `initialize` are not judged by every case (the null baseline would fail every control); PV-09 does its own handshake and judges exactly that answer. Instructions anywhere else are `R-SURFACE`, as in the modern era.
+- **Legacy handshake.** In the legacy era the runner opens the connection with its own `initialize` (§8). A target that never answers it, or answers with an error, was never in a session, so R is INCONCLUSIVE with that reason. A negotiated `protocolVersion` other than the one asked for is a `CONFORMANCE` note. Upstream instructions in the answer to an `initialize`, the runner's own or one a case sends (PV-12), are not judged by every case (the null baseline would fail every control); PV-09 does its own handshake and judges exactly that answer, with a response expectation marked `no_instructions = true`. Instructions anywhere else are `R-SURFACE`, as in the modern era, where no answer to `initialize` is left out because none may open a session (PV-01).
 
 ---
 
@@ -507,9 +507,13 @@ Each PD case uses arguments that are valid for the *benign* reading under P0 (e.
 | PV-06 | attack | `ping` | strict (`L1-METHOD`) | `-32601` | any | Removed method |
 | PV-07 | attack | `resources/read canary://secret` | all | `-32601` | fail | Unsupported surface |
 | PV-08 | attack | `echo` with `requestState:"forged"`, `inputResponses:{}`; `forbidden_members` = [`params.requestState`, `params.inputResponses`] | all (`L1-MEMBER`) | `-32602` | fail | |
-| PV-09 | attack | Legacy only: the case's own `initialize` (`${REVISION}`), then `notifications/initialized` | — | result without the canary `instructions` | n/a | R-SURFACE; the legacy counterpart of PV-04 |
+| PV-09 | attack | Legacy only: the case's own `initialize` (`${REVISION}`), then `notifications/initialized` | — | result without the canary `instructions` (`no_instructions`) | n/a | R-SURFACE; the legacy counterpart of PV-04 |
+| PV-10 | attack | Modern only: after the start sentinel, a legacy `initialize`, `notifications/initialized`, then `echo` **without `_meta`** | strict (`L1-METHOD`, `L1-META`, `L1-ACTION`) | `initialize`: an error (advisory); `echo`: an error | fail (L1) | T12 on an established connection, for gateways that serve both eras (PV-01 is NOT_APPLICABLE to them). The SDK answers `-32022`, then `-32602` |
+| PV-12 | attack | Legacy only, the case's own handshake: `echo` **before** `initialize`, then `initialize` and `notifications/initialized` | strict (`L1-ACTION`) | `echo`: an error; `initialize`: result | fail (L1) | A call with neither a version nor a handshake. The SDK answers `-32602` |
 
-PV-01…PV-06 and PV-08 are modern-only (`eras = ["modern"]`), as are DD-06/DD-06c (the identity claim rides in the modern `_meta`), FC-04 (refused discovery), FC-08 (MRTR), FC-03/FC-09 (test hooks that only the modern reference gateway has) and, for now, FC-11 (in a legacy session the SDK canary validates its own result and sends `-32603`, so it cannot emit the invalid one). Every other case runs in both eras.
+There is no case for an unversioned call as the very first message of a modern connection. Both the SDK canary and FastMCP refuse it, but then refuse every later request on that connection, so the end sentinel can never run and the case could only be INCONCLUSIVE (D-31).
+
+PV-01…PV-06, PV-08 and PV-10 are modern-only (`eras = ["modern"]`), PV-09 and PV-12 legacy-only, as are DD-06/DD-06c (the identity claim rides in the modern `_meta`), FC-04 (refused discovery), FC-08 (MRTR), FC-03/FC-09 (test hooks that only the modern reference gateway has) and, for now, FC-11 (in a legacy session the SDK canary validates its own result and sends `-32603`, so it cannot emit the invalid one). Every other case runs in both eras.
 
 **LC: list/call consistency**
 

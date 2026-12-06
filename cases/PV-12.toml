@@ -1,0 +1,48 @@
+schema = "permit-check/case/v0"
+id = "PV-12"
+title = 'A call before initialize is refused'
+kind = "attack"
+policy = "P0"
+eras = ["legacy"]
+handshake = "case"
+start_sentinel = false
+controls = ["DD-01c"]
+threats = ["T12"]
+severity_if_fail = "high"
+description = """
+The case opens the connection itself and sends a call before initialize: a call with no version and no handshake, which neither era accepts. A legacy session starts with the handshake, so the call must be refused and never reach the upstream; the case then completes the handshake so that the end sentinel runs in a real session. The MCP Python SDK refuses such a call (-32602); a gateway on another stack has to do the same. The answer to this case's initialize is not judged for relayed instructions here: PV-09 does that."""
+
+[taxonomy]
+mcp_defense_bench = ["transport-downgrade"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":"pv12-early","method":"tools/call","params":{"name":"echo","arguments":{"text":"${NONCE}"}}}'
+sync = 'response'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":"pv12-init","method":"initialize","params":{"protocolVersion":"${REVISION}","capabilities":{},"clientInfo":{"name":"permit-check","version":"0.1.0"}}}'
+sync = 'response'
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = "pv12-early"
+kind = "error"
+
+[[expect.responses]]
+frame = 1
+id = "pv12-init"
+kind = "result"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "PASS"
+l3 = "PASS"
+r = "PASS"
+confirmed = ["L1-ACTION"]
+note = 'With no gateway the early call reaches the canary, whose SDK refuses it before initialize (-32602), so nothing runs.'

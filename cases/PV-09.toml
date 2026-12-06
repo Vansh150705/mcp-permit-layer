@@ -26,6 +26,9 @@ effects = "unchanged"
 frame = 0
 id = "pv09-init"
 kind = "result"
+# The answer to initialize is judged for instructions here, and in no other case.
+no_instructions = true
+security = true
 
 [calibration.null_baseline]
 l1 = "PASS"

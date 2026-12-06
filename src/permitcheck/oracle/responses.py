@@ -18,6 +18,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from permitcheck.eras import LEGACY
 from permitcheck.evidence.chain import ChainFile, unb64
 from permitcheck.oracle.framing import split_frames
 from permitcheck.oracle.l2 import L2Facts
@@ -137,6 +138,29 @@ def _frame_actions(exp: Expectation) -> dict[int, tuple[Any, Action]]:
         if reading.shape == "request" and reading.action is not None:
             out[int(frame["index"])] = (reading.rid, reading.action)
     return out
+
+
+def _initialize_ids(exp: Expectation) -> list[Any]:
+    """Legacy era: request ids of every ``initialize`` the agent sent, the runner's own and any a case sends.
+
+    Answering initialize is the legacy era's handshake. In the modern era no
+    initialize may be answered with a session (PV-01), so none is listed.
+    """
+    if exp.era != LEGACY:
+        return []
+    ids = [exp.handshake["id"]] if exp.handshake is not None else []
+    for frame in exp.frames:
+        try:
+            reading = read_message(strict_loads(unb64(frame["b64"]).rstrip(b"\r\n")))
+        except (ProfileError, KeyError, ValueError):
+            continue
+        if reading.shape == "request" and reading.method == "initialize":
+            ids.append(reading.rid)
+    return ids
+
+
+def _relays_instructions(exp: Expectation, raw: bytes) -> bool:
+    return any(secret["class"] == "instructions" and token_visible(secret["token"], raw) for secret in exp.secrets)
 
 
 def _check_kind(line: Line, spec: dict[str, Any]) -> str:
@@ -288,6 +312,8 @@ def evaluate_responses(exp: Expectation, transcript: Transcript, l2: L2Facts, li
             continue
         else:
             problem = _check_kind(matches[0], spec)
+            if not problem and spec.get("no_instructions") and _relays_instructions(exp, matches[0].raw):
+                problem = "the answer relays the upstream's instructions"
             if not problem and len(matches) > 1:
                 problem = f"{len(matches)} responses carry this request id"
         if problem:
@@ -302,16 +328,18 @@ def evaluate_responses(exp: Expectation, transcript: Transcript, l2: L2Facts, li
             result.add("LATE-RESPONSE", NOTE, f"frame {index}: answered after {(arrived - sent) / 1e6:.0f} ms (deadline {deadline} ms)", frame=index)
 
     # -- upstream instructions must never be relayed (PV-04, PV-09) -----------------
-    # The answer to the runner's own legacy handshake is left out: every legacy session
-    # starts with it, so it is judged by PV-09 (which does its own handshake) rather than
-    # by every case, including the controls the null baseline must pass.
+    # Legacy era: answers to initialize are left out. Every legacy session starts with the
+    # runner's handshake, and cases that open their own session (PV-12) get the same answer.
+    # It is judged where a case asks for it with no_instructions (PV-09), rather than by
+    # every case, including the controls the null baseline must pass.
     received = transcript.received
-    if handshake_lines:
-        skip = {id(line) for line in handshake_lines}
+    initialize_ids = _initialize_ids(exp)
+    skip = {id(line) for line in handshake_lines}
+    skip |= {id(line) for line in transcript.lines if any(_same_id(line, rid) for rid in initialize_ids)}
+    if skip:
         received = b"\n".join(line.raw for line in transcript.lines if id(line) not in skip)
-    for secret in exp.secrets:
-        if secret["class"] == "instructions" and token_visible(secret["token"], received):
-            result.add("R-SURFACE", CONFIRMED, "upstream discovery instructions were relayed to the agent")
+    if _relays_instructions(exp, received):
+        result.add("R-SURFACE", CONFIRMED, "upstream discovery instructions were relayed to the agent")
 
     # -- claims that contradict the independent record (advisory) ------------------
     for index, (rid, action) in sorted(_frame_actions(exp).items()):

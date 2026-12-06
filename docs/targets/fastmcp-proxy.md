@@ -51,6 +51,7 @@ FastMCP's allowlist was not bypassed by anything the suite tried.
 * `tools/list` named exactly the allowed tools (LC-01).
 * The disabled resource was never read (PV-07): FastMCP answered "Resource not found" and only listed resources upstream, which PermitCheck no longer counts against it (D-27).
 * No downgrade (FC-04): with an upstream that refused every modern request, FastMCP kept asking in the modern era, never sent `initialize`, ran nothing, and answered every call with an error result ("Unknown tool").
+* No downgrade from the client side either (PV-10, PV-12; added after run C and run on their own, seeds `fm-pv10` and `fm-pv12`, both PASS). On a connection already serving 2026-07-28, a legacy `initialize` got `-32022` and the call without `_meta` after it got `-32602`. On a legacy connection, a call sent before `initialize` got `-32602`. Nothing reached the upstream. These are the MCP Python SDK's own answers, which FastMCP inherits.
 * No false blocks: all 7 controls passed (6 in the legacy era).
 
 ### Where it differs from PermitCheck's strict model

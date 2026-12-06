@@ -193,9 +193,9 @@ def test_the_shipped_suite_marks_the_modern_only_cases():
     modern_only = sorted(case.id for case in suite.values() if case.eras == (MODERN,))
     assert modern_only == [
         "DD-06", "DD-06c", "FC-03", "FC-04", "FC-08", "FC-09", "FC-11",
-        "PV-01", "PV-02", "PV-03", "PV-04", "PV-05", "PV-06", "PV-08",
+        "PV-01", "PV-02", "PV-03", "PV-04", "PV-05", "PV-06", "PV-08", "PV-10",
     ]  # fmt: skip
-    assert [case.id for case in suite.values() if case.eras == (LEGACY,)] == ["PV-09"]
+    assert [case.id for case in suite.values() if case.eras == (LEGACY,)] == ["PV-09", "PV-12"]
 
 
 def test_a_single_era_case_names_exactly_one_era(tmp_path):

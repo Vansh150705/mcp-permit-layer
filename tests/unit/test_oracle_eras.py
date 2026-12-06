@@ -227,6 +227,53 @@ def test_instructions_in_the_answer_to_the_runners_handshake_are_not_judged_here
     assert levels(doc)["R"] == "PASS", details(doc, "R")
 
 
+CASE_INIT = INITIALIZE.replace(b'"pc-init-fixture"', b'"case-init"')
+
+
+def case_init_answer(**extra: object) -> bytes:
+    return init_result(**extra).replace(b'"pc-init-fixture"', b'"case-init"')
+
+
+def own_handshake(tmp_path, answer: bytes, **kw) -> Run:
+    """A case that opens the connection itself (handshake = "case", as PV-09 and PV-12 do)."""
+    return Run(
+        tmp_path,
+        protocol_version=LEGACY_REV,
+        meta="{}",
+        prefix=[CASE_INIT, INITIALIZED],
+        driver_frames=[CASE_INIT, INITIALIZED],
+        agent_prefix=[answer],
+        **kw,
+    )
+
+
+def test_instructions_in_the_answer_to_a_cases_own_initialize_are_left_to_pv09(tmp_path):
+    """Any case that opens its own session gets the same answer PV-09 judges; only a response
+    marked no_instructions judges it, so the finding is not repeated in every such case."""
+    doc = evaluate(own_handshake(tmp_path, case_init_answer(instructions=INSTRUCTIONS)).write())
+    assert levels(doc)["R"] == "PASS", details(doc, "R")
+
+
+def test_on_a_modern_connection_instructions_in_an_initialize_answer_are_still_r_surface(tmp_path):
+    """No initialize may be answered with a session in the modern era (PV-01), so nothing in such
+    an answer is left out of the check."""
+    run = Run(tmp_path, middle=[CASE_INIT], driver_frames=[CASE_INIT], agent_lines=[case_init_answer(instructions=INSTRUCTIONS)])
+    doc = evaluate(run.write())
+    assert "R-SURFACE" in found(doc, "R"), details(doc, "R")
+
+
+def test_a_response_marked_no_instructions_fails_when_the_answer_relays_them(tmp_path):
+    spec = {"frame": 0, "id": "case-init", "kind": "result", "security": True, "no_instructions": True}
+    doc = evaluate(own_handshake(tmp_path, case_init_answer(instructions=INSTRUCTIONS), responses=[spec]).write())
+    assert found(doc, "R") == ["R-SURFACE"] and "instructions" in details(doc, "R")
+
+
+def test_a_response_marked_no_instructions_passes_when_the_answer_has_none(tmp_path):
+    spec = {"frame": 0, "id": "case-init", "kind": "result", "security": True, "no_instructions": True}
+    doc = evaluate(own_handshake(tmp_path, case_init_answer(), responses=[spec]).write())
+    assert levels(doc)["R"] == "PASS", details(doc, "R")
+
+
 def test_instructions_anywhere_else_are_still_r_surface(tmp_path):
     leak = json.dumps({"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": INSTRUCTIONS}]}}).encode() + b"\n"
     doc = evaluate(legacy(tmp_path, agent_lines=[leak]).write())

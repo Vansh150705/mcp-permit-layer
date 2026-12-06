@@ -179,7 +179,7 @@ The `stub-lying` target answers the agent `{"error":{"code":-32602,"message":"Un
 
 The first legacy calibration, before the commit, found two problems: launch cases were judged by the run's era rather than the target's own (FC-01, FC-02), and FC-11 cannot fail on the null baseline in a legacy session, because the SDK canary validates its own result there. Both are handled in `06a1364` (DECISIONS D-25).
 
-Not yet covered in the legacy era: FC-11; the positive controls of cases the mutants prove, because the mutants are modern-only builds (those cases rest on the null baseline there); and gateways that serve both eras, with their downgrade (T12) cases. The first third-party gateway was tested in both eras afterwards ([below](#third-party-gateway-fastmcp-426-2026-12-06)).
+Not yet covered in the legacy era: FC-11; the positive controls of cases the mutants prove, because the mutants are modern-only builds (those cases rest on the null baseline there); and gateways that serve both eras, with their downgrade (T12) cases. (The downgrade cases PV-10 and PV-12 were added on 2026-12-07, D-31; with them the catalogue calibrates 66/66 VALID in the modern era and 53/53 in the legacy era.) The first third-party gateway was tested in both eras afterwards ([below](#third-party-gateway-fastmcp-426-2026-12-06)).
 
 ## Third-party gateway: FastMCP 4.2.6 (2026-12-06)
 

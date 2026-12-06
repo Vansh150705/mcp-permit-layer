@@ -26,9 +26,9 @@ criterion is met; Linux is measured in CI only. See
 These decide whether PermitCheck can be used on real deployments.
 
 * **Dual-era gateways.** A gateway that speaks one era, 2026-07-28 or the
-  older `initialize` handshake, can be tested now. One that serves both
-  reopens T12 (downgrade) and needs its own cases. Two gaps remain in the
-  legacy era: the mutant positive controls are modern-only builds, so the
+  older `initialize` handshake, can be tested now. One that serves both is
+  tested in each era separately, plus the downgrade cases PV-10 and PV-12
+  (D-31). Two gaps remain in the legacy era: the mutant positive controls are modern-only builds, so the
   cases they prove rely on the null baseline there, and FC-11 needs a canary
   that can send an invalid result in a legacy session.
 * **Streamable HTTP** (Phase 4). An HTTP driver and a tapping reverse proxy

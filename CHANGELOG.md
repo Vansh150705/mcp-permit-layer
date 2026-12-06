@@ -7,6 +7,12 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Two downgrade (T12) cases for gateways that serve both protocol eras, for
+  which PV-01 is NOT_APPLICABLE: PV-10, a legacy `initialize` on an
+  established modern connection followed by a call without `_meta`, and
+  PV-12, a call sent before `initialize`. Neither call may reach the
+  upstream. The MCP Python SDK refuses both itself, so SDK-based gateways
+  such as FastMCP pass; they catch gateways on other stacks that do not.
 - An installed permit-check carries its suite. A wheel built from the
   repository includes `cases/`, `policies/` and `targets/` as
   `permitcheck/suite`, and permit-check uses that copy when it finds no other
@@ -85,6 +91,10 @@ All notable changes to this project. The format follows
   run summary; the launch error now reaches it.
 
 ### Changed
+- In the legacy era, upstream instructions in the answer to a case's own
+  `initialize` are no longer judged by every case that sends one; a response
+  expectation marked `no_instructions` judges them (PV-09). The modern era is
+  unchanged.
 - The version on `main` is `0.2.0.dev0`, so a build from the repository, and
   the evidence and reports it writes, no longer claim to be the 0.1.0
   release. The `clientInfo` permit-check sends on the wire still says
