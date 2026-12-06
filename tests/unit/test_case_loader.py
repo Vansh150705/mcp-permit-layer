@@ -255,6 +255,54 @@ def test_invalid_command_translators_are_refused(tmp_path, mutate, message):
         _target(tmp_path, mutate(COMMAND_TARGET))
 
 
+HTTP_TARGET = '''schema = "permit-check/target/v0"
+id = "demo"
+launch = ["{python}", "-m", "gw", "--port", "{port}", "--", "{upstream_argv...}"]
+policy_translator = "none"
+forward_contract = "passthrough"
+
+[supports]
+transport = ["http"]
+
+[http]
+url = "http://127.0.0.1:{port}/mcp"
+'''
+
+
+def test_a_target_reached_over_http_names_a_local_endpoint_on_the_runners_port(tmp_path):
+    target = _target(tmp_path, HTTP_TARGET)
+    assert (target.transport, target.transports) == ("http", ("http",))
+    assert target.http_url == "http://127.0.0.1:{port}/mcp"
+    assert "{port}" in target.launch[4]
+
+
+def test_a_stdio_target_has_no_endpoint(tmp_path):
+    target = _target(tmp_path, TARGET)
+    assert (target.transport, target.http_url) == ("stdio", "")
+
+
+@pytest.mark.parametrize(
+    "mutate,message",
+    [
+        (lambda t: t.replace("http://127.0.0.1:{port}/mcp", "http://gateway.example.com:{port}/mcp"), "local endpoint"),
+        (lambda t: t.replace("http://127.0.0.1:{port}/mcp", "https://127.0.0.1:{port}/mcp"), "local endpoint"),
+        (lambda t: t.replace("http://127.0.0.1:{port}/mcp", "http://127.0.0.1:8080/mcp"), "local endpoint"),
+        (lambda t: t.split("[http]")[0], "missing required key"),
+        (lambda t: t.replace('transport = ["http"]', 'transport = ["http", "stdio"]'), "exactly one transport"),
+        (lambda t: t.replace('transport = ["http"]', 'transport = ["carrier-pigeon"]'), "unknown value"),
+        (lambda t: t.replace('transport = ["http"]', 'transport = ["stdio"]'), "only with transport"),
+    ],
+)
+def test_invalid_http_targets_are_refused(tmp_path, mutate, message):
+    with pytest.raises(CaseError, match=message.replace("{", r"\{").replace("}", r"\}").replace(".", r"\.")):
+        _target(tmp_path, mutate(HTTP_TARGET))
+
+
+def test_port_exists_only_for_http_targets(tmp_path):
+    with pytest.raises(CaseError, match=r"\{port\} exists only"):
+        _target(tmp_path, TARGET.replace('"--policy"', '"{port}"'))
+
+
 def test_shipped_targets_and_policy_load():
     for path in (REPO / "targets").glob("*.toml"):
         load_target(path)

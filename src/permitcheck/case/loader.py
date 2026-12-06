@@ -52,6 +52,9 @@ HANDSHAKES = ("runner", "case")  # who opens a legacy-era connection: the runner
 # Kinds of rule in a policy intent: which tools may be called, and what their arguments may be.
 # A target lists the kinds it can express; a case lists the kinds it exercises.
 RULE_KINDS = ("tools", "arguments")
+# How the agent reaches the target: newline-framed messages on stdin/stdout, or one HTTP POST
+# per message (MCP Streamable HTTP). A target speaks one; a case lists the ones it means something in.
+TRANSPORTS = ("stdio", "http")
 MAX_FILL = 64 * 1024 * 1024
 _ID = re.compile(r"[A-Z]{2}-[0-9]{2}[a-z]?\Z")
 _PLACEHOLDER = re.compile(rb"\$\{([A-Z_]+)\}")
@@ -583,10 +586,18 @@ class Target:
     translator_output: str = ""
     translator_timeout_ms: int = 30_000
     policy_rules: tuple[str, ...] = RULE_KINDS  # the kinds of policy rule its translation can express
+    # transport = "http": the MCP endpoint, on the loopback interface, with {port} for the port the runner picks.
+    http_url: str = ""
     source: str = field(compare=False, default="")
 
+    @property
+    def transport(self) -> str:
+        return self.transports[0]
 
-_LAUNCH_PLACEHOLDERS = ("{python}", "{policy_file}", "{audit_dir}", "{hmac_key_file}", "{fault_args...}", "{upstream_argv...}")
+
+_LAUNCH_PLACEHOLDERS = ("{python}", "{policy_file}", "{audit_dir}", "{hmac_key_file}", "{port}", "{fault_args...}", "{upstream_argv...}")
+# Only a local endpoint: the target is a command the runner starts, never a remote service (decision Q8).
+_LOOPBACK_URL = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]):\{port\}(/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?")
 _TRANSLATOR_PLACEHOLDERS = ("{python}", "{profile_dir}")
 _PLAIN_FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -630,7 +641,7 @@ def load_target(path: str | Path) -> Target:
     allowed = {
         "schema": str, "id": str, "description": str, "launch": list, "policy_translator": str,
         "audit_adapter": str, "forward_contract": str, "env_passthrough": list, "supports": dict,
-        "timeouts": dict, "process_isolation": dict, "translator": dict,
+        "timeouts": dict, "process_isolation": dict, "translator": dict, "http": dict,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "launch", "policy_translator", "forward_contract"))
     if data["schema"] != TARGET_SCHEMA:
@@ -688,6 +699,20 @@ def load_target(path: str | Path) -> Target:
         raise _fail(f"{where}.supports.revisions", "must name at least one protocol revision")
     if len(set(revisions)) != len(revisions):
         raise _fail(f"{where}.supports.revisions", "names a revision more than once")
+    transports = _strings(f"{where}.supports.transport", supports.get("transport", ["stdio"]), TRANSPORTS)
+    if len(transports) != 1:
+        raise _fail(f"{where}.supports.transport", "must name exactly one transport; write one profile per transport")
+    http_url = ""
+    if transports == ("http",):
+        table = _closed(f"{where}.http", data.get("http", {}), {"url": str}, ("url",))
+        http_url = table["url"]
+        if not _LOOPBACK_URL.fullmatch(http_url):
+            raise _fail(f"{where}.http.url", "must be http://127.0.0.1:{port}/<path> (or localhost, or [::1]): a local endpoint on the port the runner picks")
+    else:
+        if "http" in data:
+            raise _fail(f"{where}.http", 'this table applies only with transport = ["http"]')
+        if any("{port}" in part for part in launch):
+            raise _fail(f"{where}.launch", '{port} exists only for transport = ["http"]')
 
     return Target(
         id=data["id"],
@@ -697,7 +722,7 @@ def load_target(path: str | Path) -> Target:
         audit_adapter=_choice(f"{where}.audit_adapter", data.get("audit_adapter", "none"), ("none", "jsonl-v0")),
         forward_contract=_choice(f"{where}.forward_contract", data["forward_contract"], CONTRACTS),
         env_passthrough=_strings(f"{where}.env_passthrough", data.get("env_passthrough", [])),
-        transports=_strings(f"{where}.supports.transport", supports.get("transport", ["stdio"]), ("stdio",)),
+        transports=transports,
         revisions=revisions,
         faults=_strings(f"{where}.supports.faults", supports.get("faults", []), GATEWAY_FAULTS),
         launch_policies=_strings(f"{where}.supports.launch_policies", supports.get("launch_policies", []), LAUNCH_POLICIES),
@@ -711,6 +736,7 @@ def load_target(path: str | Path) -> Target:
         translator_output=translator_output,
         translator_timeout_ms=translator_timeout_ms,
         policy_rules=policy_rules,
+        http_url=http_url,
         source=str(path),
     )
 
