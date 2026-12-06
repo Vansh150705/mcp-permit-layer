@@ -224,7 +224,7 @@ The search covered PATH, `where.exe /R` under Program Files, `%LOCALAPPDATA%`, `
 
 | Copy | Version | On PATH | Owner / update channel | Status |
 |---|---|---|---|---|
-| `C:\Program Files\nodejs\node.exe` | 22.16.0 (npm 10.9.2) | yes (machine PATH) | Node.js MSI, all users (ProductCode `{672AF449-…}`). It is also used by the MCP servers that Claude Code starts with `npx` | **BLOCKED — ACTION REQUIRED** |
+| `C:\Program Files\nodejs\node.exe` | 22.16.0 (npm 10.9.2); **22.23.5 (npm 10.9.9) since 2026-12-07** | yes (machine PATH) | Node.js MSI, all users (ProductCode `{672AF449-…}`). It is also used by the MCP servers that Claude Code starts with `npx` | **FIXED AND VERIFIED** (2026-12-07) |
 | `C:\php-8.4.4-Win32-vs17-x64\php.exe` | 8.4.4 ZTS VS17 x64 | yes (machine and user PATH) | Unzipped manually; no `php.ini` | **FIXED AND VERIFIED** (replaced by 8.4.27) |
 | `C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Microsoft\VisualStudio\NodeJs\node.exe` (and `win-x86\`) | 20.13.1 | no | Visual Studio 17.11.2 (Visual Studio Installer) | **STILL VULNERABLE**. Node 20 is end-of-life and was not assessed by the advisory; update Visual Studio |
 | `%LOCALAPPDATA%\Programs\cursor\resources\app\resources\helpers\node.exe` | 22.22.0 | no | Cursor 3.2.16 (Cursor's updater) | **STILL VULNERABLE** (in the affected 22.x range); update Cursor |
@@ -272,10 +272,27 @@ readline, Reflection, session, SimpleXML, SPL, standard, tokenizer, xml, xmlread
 
 Notes:
 * Terminals and editors that were already open keep their old PATH until restarted. They find no `php` at all; they cannot reach the old 8.4.4.
-* The machine PATH still contains `C:\php-8.4.4-Win32-vs17-x64`, which no longer exists. Removing it needs administrator rights (see below). Until then, any signed-in user could create that folder in `C:\` and have it searched before the user PATH. The same was true of the old folder, which any signed-in user could also modify.
+* The machine PATH still contained `C:\php-8.4.4-Win32-vs17-x64`, which no longer exists, until the elevated script removed it on 2026-12-07 (see below). Until then, any signed-in user could have created that folder in `C:\` and had it searched before the user PATH. The same was true of the old folder, which any signed-in user could also modify.
 * Rollback: `reg import %USERPROFILE%\security-remediation-2026-11-17\backups\HKCU-Environment-before.reg`, then rename the `.disabled-2026-11-17` folder back.
 
-### Node.js: what was prepared, and the action you need to take
+### Node.js: what was prepared, and how it was applied
+
+**Applied on 2026-12-07.** On the user's go-ahead, the script below was started with a UAC prompt that the user approved; its output went to `logs\elevated-run-2026-12-07.log`. Before installing, 22.23.5 was confirmed to still be the newest 22.x release in `nodejs.org/dist/index.json`. The script verified the MSI again (SHA-256 `963a1105…f238`, signed by CN=OpenJS Foundation); `msiexec` exited 0, so no reboot was needed; and it removed the stale PHP entry from the machine PATH, after saving `backups\machine-path-before-elevated.txt`. The installer closed the six `node.exe` processes then running, which were MCP servers started by Claude Code. In a shell whose PATH was rebuilt from the registry:
+
+```text
+> node --version
+v22.23.5
+> where.exe node
+C:\Program Files\nodejs\node.exe
+> npm --version
+10.9.9
+> where.exe php
+C:\php-8.4.27-1-Win32-vs17-x64\php.exe
+```
+
+The script's closing message printed the backup folder as `0\backups\…`. PowerShell variable names ignore case, so `$r` (a Win32 call's out-parameter) had overwritten `$R` (the folder). Only that message was affected, because the backup had already been written with the right path.
+
+The rest of this section is the record from 2026-11-17.
 
 Node.js is an all-users MSI install (`ALLUSERS=1`). Upgrading it needs administrator rights, and this session was not elevated, so it could not be done here without going around UAC.
 
@@ -285,7 +302,7 @@ What was prepared:
 * Its Authenticode signature is valid, signed by "CN=OpenJS Foundation" (issuer: Microsoft ID Verified CS AOC CA 04).
 * Its UpgradeCode `{47C07A3A-42EF-4213-A85D-8F5A59077C28}` matches the installed 22.16.0, so it upgrades in place.
 
-**Action required.** Review `%USERPROFILE%\security-remediation-2026-11-17\scripts\apply-elevated-remediation.ps1`, then run it from an elevated PowerShell:
+**Action that was required (done 2026-12-07, above).** Review `%USERPROFILE%\security-remediation-2026-11-17\scripts\apply-elevated-remediation.ps1`, then run it from an elevated PowerShell:
 
 ```powershell
 & "$env:USERPROFILE\security-remediation-2026-11-17\scripts\apply-elevated-remediation.ps1"
@@ -300,7 +317,7 @@ Impact: node.exe processes started from `C:\Program Files\nodejs` may be closed 
 
 Then, in a new terminal, check that `node --version` reports v22.23.5, `where.exe node` lists only `C:\Program Files\nodejs\node.exe`, and `npm --version` reports 10.9.9.
 
-Current state, resolved by a fresh PATH:
+State on 2026-11-17, before the upgrade, resolved by a fresh PATH:
 
 ```text
 > node --version
@@ -316,8 +333,8 @@ C:\Program Files\nodejs\node.exe
 | Issue | Original | Final | Classification |
 |---|---|---|---|
 | PHP 8.4 on PATH (39 changelog CVEs since 8.4.4; CVE-2026-109618 and -109619 not confirmable) | 8.4.4, `C:\php-8.4.4-Win32-vs17-x64` | 8.4.27 (`8.4.27-1`), `C:\php-8.4.27-1-Win32-vs17-x64` | **FIXED AND VERIFIED** |
-| Stale machine-PATH entry for the old PHP folder | in place | still present | **BLOCKED — ACTION REQUIRED** (administrator; covered by the script) |
-| Node.js on PATH (CVE-2026-111497 plus the November 2026 CVEs) | 22.16.0, `C:\Program Files\nodejs` | 22.16.0; verified 22.23.5 MSI ready | **BLOCKED — ACTION REQUIRED** (administrator; covered by the script) |
+| Stale machine-PATH entry for the old PHP folder | in place | removed 2026-12-07 | **FIXED AND VERIFIED** |
+| Node.js on PATH (CVE-2026-111497 plus the November 2026 CVEs) | 22.16.0, `C:\Program Files\nodejs` | 22.23.5 (2026-12-07) | **FIXED AND VERIFIED** |
 | Node.js bundled in Visual Studio, Cursor and playwright-go | 20.13.1, 22.22.0, 22.13.1, 24.11.1 | unchanged | **STILL VULNERABLE** (not on PATH; update the owning applications) |
 | Node.js bundled in Codex | 24.22.1 | unchanged | **NOT APPLICABLE** to CVE-2026-111497 (already fixed in it) |
 | XAMPP PHP 8.2.12 | 8.2.12 | unchanged | **STILL VULNERABLE** (not on PATH, not running; outside the 8.4 scope) |
