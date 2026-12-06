@@ -11,6 +11,8 @@ import json
 import os
 import random
 import subprocess
+import sys
+import time
 
 import pytest
 
@@ -89,6 +91,41 @@ def test_large_stream_is_conserved_across_partial_reads_and_writes(tmp_path, pro
         assert len(chunks) > 1
         assert all(r["len"] == len(unb64(r["b64"])) for r in chunks)
         assert sum(r["len"] for r in chunks) == len(payload)
+
+
+def test_the_tap_ignores_console_interrupts(monkeypatch):
+    import signal
+
+    from permitcheck.tap import __main__ as tap
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(signal, "signal", lambda signum, handler: installed.__setitem__(signum, handler))
+    tap._ignore_console_interrupts()
+    assert installed[signal.SIGINT] is signal.SIG_IGN
+    if sys.platform == "win32":
+        assert installed[signal.SIGBREAK] is signal.SIG_IGN
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a console break to the target's group ends a Windows run against an HTTP target")
+def test_a_console_break_to_its_group_neither_stops_the_tap_nor_reaches_the_canary(tmp_path, procs):
+    from permitcheck.runner.supervisor import ProcessTree
+
+    cfg, evidence = _config(tmp_path, [PY, str(procs / "upstream.py"), "cat"])
+    tree = ProcessTree([*TAP, str(cfg)], env=minimal_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        os.write(tree.proc.stdin.fileno(), b"before\n")
+        assert tree.proc.stdout.readline() == b"before\n"
+        assert tree.interrupt()
+        time.sleep(0.5)
+        os.write(tree.proc.stdin.fileno(), b"after\n")
+        assert tree.proc.stdout.readline() == b"after\n"
+        tree.proc.stdin.close()
+        assert tree.proc.wait(timeout=30) == 0
+    finally:
+        tree.close()
+    chain = _only_chain(evidence)
+    assert chain.complete, chain.problems
+    assert _one(chain, "canary_exit")["returncode"] == 0
 
 
 def test_upstream_death_is_recorded_and_undelivered_bytes_are_kept(tmp_path, procs):

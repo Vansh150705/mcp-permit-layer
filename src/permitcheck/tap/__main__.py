@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -214,6 +215,9 @@ class Relay:
                     cwd=cfg.canary_cwd,
                     bufsize=0,
                     shell=False,
+                    # A group of its own: a console interrupt meant for the target (how a run
+                    # against an HTTP target ends) must not reach the canary (D-32).
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
                 )
         except OSError as exc:
             self.writer.append("spawn_error", sync=True, error=exc.__class__.__name__, errno=exc.errno)
@@ -242,6 +246,17 @@ def _binary_stdio() -> None:
         msvcrt.setmode(1, os.O_BINARY)
 
 
+def _ignore_console_interrupts() -> None:
+    """The tap ends when its input from the target ends, and at no other time.
+
+    A run against an HTTP target ends with a console interrupt to the target's process
+    group, which the tap belongs to (D-32). Dying on it would cut the record short.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
@@ -252,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         sys.stderr.write(f"canary-tap: {exc}\n")
         return EXIT_CONFIG
+    _ignore_console_interrupts()
     _binary_stdio()
     try:
         writer = ChainWriter(config.evidence_dir, "tap", meta={"config_sha256": config.sha256})
