@@ -230,6 +230,8 @@ def resolve(
             }
             if spec.sync == "response":
                 doc["await_id"] = response_id(case.responses, position)
+            if spec.headers:
+                doc["headers"] = [list(header) for header in spec.headers]
             frames.append(doc)
             steps.append({"kind": "frame", "frame": index})
             if case.fault == "exit" and b"${FAULT}" in spec.template:
@@ -306,6 +308,7 @@ def resolve(
             "sha256": target.sha256,
             "forward_contract": target.forward_contract,
             "audit_adapter": target.audit_adapter,
+            "transport": target.transport,
         },
         "windows": window_docs,
         "sentinels": sentinels,

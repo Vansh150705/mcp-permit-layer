@@ -426,6 +426,15 @@ def test_plan_is_start_sentinel_frame_end_sentinel(tmp_path):
     Expectation.from_resolved(resolved)  # the oracle accepts what the resolver writes
 
 
+def test_the_resolved_case_names_the_transport_and_carries_frame_headers(tmp_path):
+    resolved = _resolved(tmp_path, WITH_HEADERS)
+    assert resolved["target"]["transport"] == "stdio"  # the null baseline's
+    (frame,) = resolved["frames"]
+    assert frame["headers"] == [["Mcp-Name", "echo"], ["X-Extra", ""]]
+    assert "headers" not in _resolved(tmp_path)["frames"][0]
+    Expectation.from_resolved(resolved)
+
+
 def test_start_sentinel_is_optional_and_end_sentinel_is_not(tmp_path):
     resolved = _resolved(tmp_path, ATTACK.replace('policy = "P0"', 'policy = "P0"\nstart_sentinel = false'))
     assert [s["role"] for s in resolved["sentinels"]] == ["end"]
