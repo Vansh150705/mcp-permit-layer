@@ -207,6 +207,26 @@ class ProcessTree:
                 return False
             time.sleep(_POLL_INTERVAL)
 
+    def interrupt(self) -> bool:
+        """Ask the target to stop the way a person stops a server; True if the request was delivered.
+
+        A target reached over HTTP never sees end of input, so this is how its run ends:
+        Ctrl+Break for its process group on Windows (the group the tree was created with),
+        SIGTERM to the target's own process elsewhere. The tap ignores console interrupts
+        and the canary runs in a group of its own, so both end when their input ends and
+        the evidence closes normally (decision D-32).
+        """
+        if self._closed or self.proc.poll() is not None:
+            return False
+        try:
+            if sys.platform == "win32":
+                os.kill(self.proc.pid, signal.CTRL_BREAK_EVENT)
+            else:
+                os.kill(self.proc.pid, signal.SIGTERM)
+        except OSError:
+            return False
+        return True
+
     def terminate(self) -> None:
         """Kill every process in the tree. Safe to call repeatedly."""
         if self._closed:

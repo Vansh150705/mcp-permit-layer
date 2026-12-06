@@ -30,6 +30,42 @@ def test_terminate_kills_the_child_and_its_descendants(procs):
         tree.close()
 
 
+def test_interrupt_stops_a_target_the_way_a_server_is_stopped(procs):
+    tree = _tree([PY, str(procs / "stop_on_interrupt.py")])
+    try:
+        assert tree.proc.stdout.readline().strip() == b"ready"
+        assert tree.interrupt()
+        assert tree.wait_quiescent(10)
+        assert tree.proc.stdout.read().strip() == b"stopped"
+        assert tree.proc.wait(timeout=10) == 0
+    finally:
+        tree.close()
+
+
+def test_interrupt_does_not_stop_a_descendant_that_ignores_console_interrupts(procs):
+    """The tap ignores them, so it outlives the target and still sees its input end (D-32)."""
+    tree = _tree([PY, str(procs / "stop_on_interrupt.py"), "child"])
+    try:
+        grandchild = int(tree.proc.stdout.readline())
+        assert tree.proc.stdout.readline().strip() == b"ready"
+        assert tree.interrupt()
+        assert tree.proc.wait(timeout=10) == 0
+        assert pid_alive(grandchild)
+        assert tree.alive()
+    finally:
+        tree.terminate()
+        tree.close()
+
+
+def test_interrupt_after_the_target_exited_sends_nothing():
+    tree = _tree([PY, "-c", "pass"])
+    try:
+        tree.proc.wait(timeout=10)
+        assert tree.interrupt() is False
+    finally:
+        tree.close()
+
+
 def test_orphaned_grandchild_keeps_the_tree_non_quiescent(procs):
     """The direct child exiting is not quiescence (FP-3): a descendant may still act."""
     tree = _tree([PY, str(procs / "spawn_grandchild.py"), "leave"])
