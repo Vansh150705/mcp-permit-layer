@@ -129,6 +129,8 @@ class FrameSpec:
     deadline_ms: int | None
     delay_ms: int = 0  # the driver waits this long before sending the frame
     fill: int = 0  # length of the ${FILL} expansion (bytes of "A")
+    # HTTP only: headers that replace the ones the driver derives from the body ("" removes one).
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,7 @@ class Case:
     handshake: str = "runner"  # "case": in the legacy era, the case's own frames open the connection
     exercises: tuple[str, ...] = ("tools",)  # the kinds of policy rule (RULE_KINDS) the case depends on
     single_era: bool = False  # about a target that speaks only the run's era (PV-01)
+    transports: tuple[str, ...] = TRANSPORTS  # how the agent reaches the target: line framing, or one HTTP POST per frame
     source: str = field(compare=False, default="")
 
 
@@ -227,8 +230,27 @@ def expand(template: bytes, values: dict[str, bytes], where: str = "frame") -> b
 _DUMMY = {"META": b"{}", "NONCE": b"x" * 16, "FAULT": b"y" * 16, "ROOT_ABS": b"/root", "FILL": b"", "REVISION": MODERN_REVISIONS[0].encode()}
 
 
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}")  # RFC 9110 token
+_HEADER_VALUE = re.compile(r"[\x20-\x7e]{0,1024}")  # visible ASCII and space: no CR, LF or NUL
+
+
+def _headers(where: str, value: Any) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise _fail(where, "must be a table of header names to string values")
+    for name, text in value.items():
+        if not _HEADER_NAME.fullmatch(name):
+            raise _fail(where, f"{name!r} is not a valid HTTP header name")
+        if not _HEADER_VALUE.fullmatch(text):
+            raise _fail(where, f"the value of {name!r} must be visible ASCII, at most 1024 characters")
+    return tuple(sorted(value.items(), key=lambda item: item[0].lower()))
+
+
 def _frame(where: str, table: Any) -> FrameSpec:
-    _closed(where, table, {"raw": str, "b64": str, "terminator": str, "sync": str, "deadline_ms": int, "delay_ms": int, "fill": int})
+    _closed(
+        where,
+        table,
+        {"raw": str, "b64": str, "terminator": str, "sync": str, "deadline_ms": int, "delay_ms": int, "fill": int, "headers": dict},
+    )
     if ("raw" in table) == ("b64" in table):
         raise _fail(where, "needs exactly one of 'raw' or 'b64'")
     if "raw" in table:
@@ -254,6 +276,7 @@ def _frame(where: str, table: Any) -> FrameSpec:
         terminator=_choice(f"{where}.terminator", table.get("terminator", "lf"), ("lf", "crlf", "none")),
         sync=_choice(f"{where}.sync", table.get("sync", "barrier"), ("barrier", "none", "response")),
         deadline_ms=deadline,
+        headers=_headers(f"{where}.headers", table["headers"]) if "headers" in table else (),
     )
 
 
@@ -385,7 +408,7 @@ def load_case(path: str | Path) -> Case:
         "references": list, "threats": list, "taxonomy": dict, "start_sentinel": bool,
         "upstream": str, "frames": list, "fault": dict, "launch": dict, "expect": dict,
         "calibration": dict, "variants": dict, "eras": list, "handshake": str, "exercises": list,
-        "single_era": bool,
+        "single_era": bool, "transports": list,
     }  # fmt: skip
     _closed(where, data, allowed, ("schema", "id", "title", "kind", "policy", "expect", "calibration"))
     if data["schema"] != CASE_SCHEMA:
@@ -472,6 +495,9 @@ def load_case(path: str | Path) -> Case:
     single_era = data.get("single_era", False)
     if single_era and len(eras) != 1:
         raise _fail(where, "single_era = true is about a target that speaks one era: name exactly one era in 'eras'")
+    transports = _distinct(f"{where}.transports", data.get("transports", list(TRANSPORTS)), TRANSPORTS, "transport")
+    if any(spec.headers for spec in frames) and transports != ("http",):
+        raise _fail(where, 'frame headers exist only on HTTP: set transports = ["http"]')
 
     generators: tuple[str, ...] = ()
     count = 0
@@ -514,6 +540,7 @@ def load_case(path: str | Path) -> Case:
         handshake=handshake,
         exercises=exercises,
         single_era=single_era,
+        transports=transports,
         source=str(path),
     )
 
@@ -554,6 +581,9 @@ def load_suite(directory: str | Path) -> dict[str, Case]:
             missing = [era for era in case.eras if era not in cases[control].eras]
             if missing:
                 raise _fail(Path(case.source).name, f"its control {control} does not run in the {' and '.join(missing)} era")
+            missing = [t for t in case.transports if t not in cases[control].transports]
+            if missing:
+                raise _fail(Path(case.source).name, f"its control {control} does not run over {' and '.join(missing)}")
     return cases
 
 

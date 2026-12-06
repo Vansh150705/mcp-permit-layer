@@ -175,6 +175,55 @@ def test_suite_cross_references_are_checked(tmp_path):
         load_suite(tmp_path)
 
 
+# -- transports and frame headers ----------------------------------------------------------------
+
+HTTP_ONLY = ATTACK.replace('policy = "P0"', 'policy = "P0"\ntransports = ["http"]')
+WITH_HEADERS = HTTP_ONLY.replace("}}}'\n", "}}}'\nheaders = { \"Mcp-Name\" = \"echo\", \"X-Extra\" = \"\" }\n", 1)
+
+
+def test_a_case_runs_over_both_transports_unless_it_says_otherwise(tmp_path):
+    assert load_case(write(tmp_path, ATTACK)).transports == ("stdio", "http")
+    assert load_case(write(tmp_path, HTTP_ONLY)).transports == ("http",)
+    stdio_only = ATTACK.replace('policy = "P0"', 'policy = "P0"\ntransports = ["stdio"]')
+    assert load_case(write(tmp_path, stdio_only)).transports == ("stdio",)
+
+
+@pytest.mark.parametrize("value,message", [("[]", "at least one transport"), ('["http", "http"]', "more than once"), ('["smtp"]', "unknown value")])
+def test_invalid_transports_are_refused(tmp_path, value, message):
+    assert message in bad(tmp_path, ATTACK.replace('policy = "P0"', f'policy = "P0"\ntransports = {value}'))
+
+
+def test_a_frame_may_replace_the_derived_http_headers(tmp_path):
+    (frame,) = load_case(write(tmp_path, WITH_HEADERS)).frames
+    assert frame.headers == (("Mcp-Name", "echo"), ("X-Extra", ""))
+    assert load_case(write(tmp_path, ATTACK)).frames[0].headers == ()
+
+
+def test_frame_headers_exist_only_on_http(tmp_path):
+    over_both = WITH_HEADERS.replace('transports = ["http"]\n', "")
+    assert "only on HTTP" in bad(tmp_path, over_both)
+
+
+@pytest.mark.parametrize(
+    "headers,message",
+    [
+        ('{ "Mcp Name" = "echo" }', "not a valid HTTP header name"),
+        ('{ "Mcp-Name" = "echo\\r\\nX-Injected: 1" }', "visible ASCII"),
+        ('{ "Mcp-Name" = 1 }', "string values"),
+    ],
+)
+def test_invalid_frame_headers_are_refused(tmp_path, headers, message):
+    text = HTTP_ONLY.replace("}}}'\n", "}}}'\nheaders = " + headers + "\n", 1)
+    assert message in bad(tmp_path, text)
+
+
+def test_a_control_runs_over_every_transport_its_attack_does(tmp_path):
+    write(tmp_path, ATTACK.replace('policy = "P0"', 'policy = "P0"\ncontrols = ["DD-01c"]'))
+    write(tmp_path, CONTROL.replace('policy = "P0"', 'policy = "P0"\ntransports = ["http"]'), "DD-01c.toml")
+    with pytest.raises(CaseError, match="does not run over stdio"):
+        load_suite(tmp_path)
+
+
 # -- targets and policies ----------------------------------------------------------------------
 
 TARGET = '''schema = "permit-check/target/v0"
