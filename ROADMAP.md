@@ -14,11 +14,11 @@ Where PermitCheck goes after v0.1, in order. Each item names the threats from
 * **Every case proves it can fail** on the null baseline or a mutant, and
   missing evidence never yields a PASS.
 
-## 1. Finish v0.1 validation
+## 1. Finish v0.1 validation (done)
 
 AC-3's 200-variants-per-generator run, AC-8 (three identical full runs) and
-AC-10 (10,000 fuzz windows) have not completed on the final source. They need
-a machine with a few GB of free memory, or a scheduled CI job. See
+AC-10 (10,000 fuzz windows) completed on 2026-12-07, so every v0.1 acceptance
+criterion is met; Linux is measured in CI only. See
 [`docs/STATUS.md`](docs/STATUS.md).
 
 ## 2. Test the gateways people actually run

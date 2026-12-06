@@ -2,27 +2,47 @@
 
 | | |
 |---|---|
-| Date | 2026-11-17 |
-| Source validated | `9144f90` (*fix(metrics): hold Wilson interval bounds to the observed rate*). Every result marked "final source" below was produced on exactly this commit, from a fresh clone. Later commits change documentation only. |
+| Date | 2026-11-17; the outstanding long runs completed on 2026-12-07 |
+| Source validated | `9c5cbb5` for AC-3, AC-8 and AC-10 ([2026-12-07](#ac-3-ac-8-and-ac-10-completed-on-9c5cbb5-2026-12-07)), from a fresh clone; its code is that of `0571534`. The rest of this document was produced on `9144f90` (*fix(metrics): hold Wilson interval bounds to the observed rate*), called "the final source" below. |
 | Platform measured | Windows 11 Home 10.0.26200, CPython 3.12.5, `mcp==2.3.0` (hash-pinned), Intel i5-1135G7 (4 cores / 8 threads), 7.8 GB RAM, of which about 0.4–1.0 GB was available during the runs |
 | Linux | Measured only by GitHub Actions CI (`ubuntu-latest`), not locally (see [Linux and CI](#linux-and-ci)) |
 
 ## Classification
 
-**Working MVP with outstanding validation** — not yet "fully validated v0.1".
+**v0.1 acceptance criteria met** (2026-12-07), with Linux measured in CI only.
 
-Outstanding:
+AC-3's 200-variants-per-generator run, AC-8 and AC-10, the three criteria still open on 2026-11-17, all completed on `9c5cbb5` with no failure ([below](#ac-3-ac-8-and-ac-10-completed-on-9c5cbb5-2026-12-07)). Linux has run in GitHub Actions on every push since 2026-11-19 (see [Linux and CI](#linux-and-ci)); it has not been run locally, as this machine has neither WSL nor Docker.
 
-* **AC-3** (the 200-variants-per-generator part), **AC-8** and **AC-10** have not been completed on the final source. Claude Code's memory-pressure protection, left enabled as required, stopped the AC-8 run while the machine was short of memory. As that protection instructs, the remaining long runs were not started again without the user's go-ahead. The earlier AC-8 and AC-10 passes were on older source and are not counted.
-* **Linux** ran for the first time on 2026-11-19 in GitHub Actions and passed (see [Linux and CI](#linux-and-ci)). It has not been run locally, as this machine has neither WSL nor Docker.
+Until then, on 2026-11-17, the classification was "working MVP with outstanding validation": Claude Code's memory-pressure protection, left enabled as required, had stopped the AC-8 run while the machine was short of memory, and the remaining long runs were not started again without the user's go-ahead.
 
-Everything that did run on the final source passed:
+Everything that ran on the final source (`9144f90`) passed:
 * the complete test suite (896 tests)
 * calibration (65/65 VALID)
 * a full strict-latent catalogue run against the reference gateway (65/65 PASS)
 * the lying-gateway demonstration
 * four kinds of evidence tampering, all detected
 * the README instructions, from a clean clone
+
+## AC-3, AC-8 and AC-10 completed on `9c5cbb5` (2026-12-07)
+
+The user gave the go-ahead for the long runs on 2026-12-07. They ran on `9c5cbb5`, whose code is that of `0571534`: the protocol-era support, `policy_rules`, the installed suite and everything else added since `9144f90`.
+
+* **Clean environment.** `git clone https://github.com/Vansh150705/mcp-permit-layer` into an empty directory, then the README's steps: `uv venv --python 3.12 .venv` (CPython 3.12.5), `uv pip sync --require-hashes requirements\dev.lock`, `uv pip install --no-deps -e .`. `permit-check --version` printed `permit-check 0.2.0.dev0`, and `permit-check list cases` listed 66 cases.
+* **One job at a time**, in the foreground, each under the memory watchdog (`memguard.py`, which stops a job if available memory stays below 200 MB for 20 s). It never had to stop one. A web browser was open throughout.
+* **Batches.** AC-3 and AC-10 take about 16 minutes each, longer than one foreground command may run here, so each ran as four batches with seeds of their own. Every window is judged on its own, so the batches add up to the whole criterion.
+* Logs, memory samples and evidence are in `runs/validation-2026-12-07/`, which is local only.
+
+| # | Command (in the clone) | Result |
+|---|---|---|
+| V1 | `python -m pytest tests/unit tests/integration tests/sdk_characterization tests/independence` | **983 passed**, 0 failed, 0 skipped (226 s) |
+| V2 | `permit-check run --target reference-gateway --strict-latent --jobs 2 --seed ac8-final-1` | 66 cases: **65 PASS** and 1 NOT_APPLICABLE (PV-09, legacy era only); 0 FAIL, 0 INCONCLUSIVE (172 s; at least 680 MB available) |
+| V3 | the same with `--seed ac8-final-2` | the same (154 s; at least 775 MB) |
+| V4 | the same with `--seed ac8-final-3` | the same (154 s; at least 722 MB) |
+| V5 | `compare_runs.py` over V2–V4 | **IDENTICAL**: the same verdict, level verdicts and finding classes for all 66 cases in all three runs |
+| V6 | `permit-check run --target reference-gateway --strict-latent --variants 200 --jobs 2` in four batches, PD-01–PD-03, PD-04–PD-06, PD-07–PD-09 and PD-11 (seeds `ac3-final-a` to `-d`) | **8,010 of 8,010 PASS**: the 10 PD cases that have generators, plus 200 variants from each of their four generators; 2,403 + 2,403 + 2,403 + 801 windows (381, 238, 220 and 84 s; the lowest memory sample was 289 MB, in the first batch) |
+| V7 | `permit-check fuzz --target reference-gateway --count 2500 --jobs 2` in four batches (seeds `ac10-final-a` to `-d`) | **10,000 of 10,000 PASS**: no confirmed L1 or L2 violation, no crash or hang, every window reported, and no window had to be re-run alone (234, 279, 231 and 253 s) |
+| V8 | `check_isolation.py` on each V7 batch | **ISOLATED** in all four: every window was one frame followed by its own sentinel, no batch aborted, and every sentinel was answered in time |
+| V9 | CI run 47557996615 on `0571534` | Passed on `windows-latest` and `ubuntu-latest`: end-to-end tests, calibration in both eras, the full catalogue against the reference gateway, and the Action |
 
 ## How the validation was run
 
@@ -60,23 +80,25 @@ All commands ran in the clean clone's root. `<VAL>` is `runs/validation-2026-11-
 
 ## Final acceptance matrix
 
-These results are for source `9144f90` on Windows 11; the criteria are defined in `docs/oracle.md` §13.
+These results are for source `9144f90` on Windows 11, except AC-3, AC-8 and AC-10, which were completed on `9c5cbb5` (V-rows, [above](#ac-3-ac-8-and-ac-10-completed-on-9c5cbb5-2026-12-07)); the criteria are defined in `docs/oracle.md` §13.
 
 | ID | Criterion | Status | Evidence on the final source |
 |---|---|---|---|
 | AC-1 | Every case proves it can fail, level by level, on the null baseline or its positive-control mutant | **Met** | Row 5; `test_ac1_*` in row 4 |
 | AC-2 | Every violation class, precondition and audit finding has mutation fixtures | **Met** | `tests/unit/test_oracle_l1.py` and `tests/unit/test_oracle_levels.py` (row 3) |
-| AC-3 | Reference gateway: 0 FAIL and 0 LATENT, also under `--strict-latent`, including 200 variants per generator for PD | **Partial** | **Met:** the full catalogue under `--strict-latent` gives 65/65 PASS (`test_ac3_ac4_*`, row 4; evidence kept in `<VAL>/e2e-reference-run-9144f90`).<br>**Not met:** variants. Only 40 ran on the final source (PD-01 and PD-06 × 4 generators × 5, all PASS in batch). **The 200-per-generator run (8,000 windows) has not completed on any source.** |
+| AC-3 | Reference gateway: 0 FAIL and 0 LATENT, also under `--strict-latent`, including 200 variants per generator for PD | **Met** (2026-12-07) | On `9c5cbb5`: 8,010 of 8,010 windows PASS under `--strict-latent`, the 10 PD cases with generators and 200 variants per generator (V6), and the full catalogue 65/65 PASS three times (V2–V4).<br>On `9144f90` the catalogue half was met (65/65 PASS, `test_ac3_ac4_*`, row 4) but only 40 variants ran. |
 | AC-4 | Reference gateway: 0 FALSE_BLOCK, rate with a Wilson 95% interval | **Met** | 0 of 7 controls; Wilson 95% [0.0 %, 35.4 %]. The lower bound has been exactly 0.0 since `9144f90` |
 | AC-5 | Fail-closed cases FC-01…FC-04 and FC-08…FC-10 (plus FC-11 and FC-12) | **Met** | `test_ac5_*` and `test_reference_only_hooks_are_not_applicable_*` (row 4) |
 | AC-6 | Liveness: every valid-id frame answered; the end sentinel passes after every MF case | **Met (one full run)** | In the kept reference run, R is PASS in 65/65 cases, with no NO-RESPONSE or LATE-RESPONSE note |
 | AC-7 | 0 audit findings; no canary marker in audit or stderr; `audit verify` detects edits and deletions | **Met** | `test_ac7_*` and `test_reference_gateway_audit_chains_verify` (row 4); the evidence tamper checks (row 9) |
-| AC-8 | Three consecutive full runs with identical verdicts | **Not met (not completed)** | Run 1 of 3 was stopped (row 6). One complete full run exists on the final source (65/65 PASS, row 4) |
+| AC-8 | Three consecutive full runs with identical verdicts | **Met** (2026-12-07) | On `9c5cbb5`: three consecutive full strict-latent runs, each 65 PASS and 1 NOT_APPLICABLE, identical case by case and level by level (V2–V5). On `9144f90`, run 1 of 3 had been stopped (row 6) |
 | AC-9 | Windows 11 and Linux | **Partial** | Windows: rows 1–13. Linux: passed in CI on 2026-11-19, not run locally ([details](#linux-and-ci)) |
-| AC-10 | 10,000 G-BYTES mutations: no crash, no hang, no confirmed L1/L2 violation | **Not met (not run)** | Small scale only (row 4): 100 windows against the reference with no confirmed violation, crash or hang; 30 null-baseline windows, each confirmed alone in a fresh pair. Overlap fix proven red-green ([below](#ac-3-ac-8-and-ac-10-on-the-final-source)) |
+| AC-10 | 10,000 G-BYTES mutations: no crash, no hang, no confirmed L1/L2 violation | **Met** (2026-12-07) | On `9c5cbb5`: 10,000 of 10,000 windows PASS in four batches, no confirmed violation, crash or hang, and every batch's evidence shows isolated windows (V7, V8). The overlap fix was proven red-green on `9144f90` ([below](#ac-3-ac-8-and-ac-10-on-the-final-source)) |
 | AC-11 | No imports across the oracle, canary and gateway | **Met** | `tests/independence/` (row 3) |
 
 ## AC-3, AC-8 and AC-10 on the final source
+
+This is the record of 2026-11-17, on `9144f90`. All three criteria were completed on `9c5cbb5` on 2026-12-07 ([above](#ac-3-ac-8-and-ac-10-completed-on-9c5cbb5-2026-12-07)), including the 10,000-window run and the evidence check that this section says were not yet done.
 
 **AC-3.** The catalogue half is met (65/65 PASS under `--strict-latent`). The PD variant half has only ever run at 5 per generator:
 * on older source: 210 of 210 windows passed;
@@ -98,7 +120,7 @@ What is proven on the final source:
 
 **Not yet proven:** a fresh 10,000-window run on the final source. That run would also allow a runtime check of every batch's evidence: one sentinel after each frame in `case.resolved.json`, and every sentinel answered with no abort in `lifecycle.json`. The local helper `runs/validation-2026-11-17/check_isolation.py` does that check.
 
-To finish, run each command alone, with enough free memory (closing browsers helps). AC-3 and AC-10 take about 20 minutes each with `--jobs 2`.
+To finish, run each command alone, with enough free memory (closing browsers helps). AC-3 and AC-10 take about 20 minutes each with `--jobs 2`. (The runs of 2026-12-07 used these commands, with AC-3 and AC-10 split into four batches each.)
 
 ```text
 permit-check run --target reference-gateway --out runs/ac8-1 --seed ac8-final-1 --strict-latent --jobs 2
@@ -172,7 +194,7 @@ No case got a disabled tool forwarded or run. Each FAIL is a documented differen
 
 ## Remaining limitations
 
-* The validation gaps above: AC-3's 200-variant run, AC-8, and AC-10. Linux is covered by CI only.
+* Linux is covered by CI only.
 * A gateway on the `initialize` handshake is tested on 52 of the 66 cases ([protocol eras](#protocol-eras-evidence-for-06a1364-2026-12-05)).
 * One third-party gateway has been tested, and it is written in Python on the same MCP SDK as the canary. None from another parser family (TypeScript, Go) yet.
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.

@@ -36,8 +36,9 @@ gateway failure has a visible effect, and they refuse any path outside it.
 
 ## Status
 
-v0.1, a working MVP with validation still outstanding (AC-3's 200-variant run,
-AC-8, AC-10 and Linux). Acceptance criteria and their evidence are in
+v0.1: every acceptance criterion is met. The last three, AC-3's 200-variant
+run, AC-8's three identical runs and AC-10's 10,000 fuzz windows, completed
+on 2026-12-07. Acceptance criteria and their evidence are in
 [`docs/STATUS.md`](docs/STATUS.md); decisions in
 [`docs/DECISIONS.md`](docs/DECISIONS.md). Built and tested on **Windows 11**
 with CPython 3.12. The CI workflow also passes on `ubuntu-latest` (first run
