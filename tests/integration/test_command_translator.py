@@ -73,6 +73,16 @@ def test_the_translator_receives_the_intent_the_upstream_and_where_to_write(tmp_
     assert "delete_path" not in intent["tools"]
 
 
+def test_the_translator_learns_where_a_target_reached_over_http_must_listen(tmp_path):
+    target = _target(tmp_path, "record")
+    assert json.loads(_translate(tmp_path, target).read_text(encoding="utf-8"))["listen"] is None
+    listen = {"host": "127.0.0.1", "port": 43210, "url": "http://127.0.0.1:43210/mcp"}
+    other = tmp_path / "other"
+    other.mkdir()
+    path = translate(target, POLICY, _run_dir(other), None, upstream=UPSTREAM, python=sys.executable, listen=listen)
+    assert json.loads(path.read_text(encoding="utf-8"))["listen"] == listen
+
+
 def test_a_deliberate_breakage_is_passed_on_to_the_translator(tmp_path):
     path = _translate(tmp_path, _target(tmp_path, "record", launch_policies=("unknown_key",)), "unknown_key")
     assert json.loads(path.read_text(encoding="utf-8"))["breakage"] == "unknown_key"

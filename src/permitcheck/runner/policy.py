@@ -30,6 +30,8 @@ The program reads one JSON object on standard input::
                 "arguments": "closed", "tools": {tool: {argument: constraint}}},
      "breakage": null | "invalid_syntax" | "unknown_key" | "type_error" | "unknown_tool",
      "upstream_argv": [...],   # the command that starts the tapped canary
+     "listen": null | {"host": "127.0.0.1", "port": N, "url": "http://..."},
+                               # where a target reached over HTTP must listen
      "output": "<absolute path to write>"}
 
 and writes the target's configuration to ``output``, including
@@ -139,7 +141,13 @@ def _declined(stdout: Path) -> str | None:
 
 
 def _run_command_translator(
-    target: Target, intent: PolicyIntent, run_dir: Path, breakage: str | None, upstream: Sequence[str], python: str
+    target: Target,
+    intent: PolicyIntent,
+    run_dir: Path,
+    breakage: str | None,
+    upstream: Sequence[str],
+    python: str,
+    listen: dict[str, Any] | None = None,
 ) -> Path:
     output = run_dir / "policy" / target.translator_output
     if breakage == "missing":
@@ -151,6 +159,7 @@ def _run_command_translator(
         "intent": {"id": intent.id, "principal": intent.principal, "default": "deny", "arguments": "closed", "tools": intent.tools},
         "breakage": breakage,
         "upstream_argv": list(upstream),
+        "listen": listen,
         "output": str(output),
     }
     request_path = run_dir / "translator.request.json"
@@ -191,11 +200,13 @@ def translate(
     *,
     upstream: Sequence[str] = (),
     python: str | None = None,
+    listen: dict[str, Any] | None = None,
 ) -> Path | None:
     """Write the target's policy file into *run_dir* and return its path (None if it has none).
 
-    *upstream* is the command that starts the tapped canary and *python* the
-    interpreter for ``{python}``; only a command translator uses them.
+    *upstream* is the command that starts the tapped canary, *python* the
+    interpreter for ``{python}``, and *listen* (``host``, ``port``, ``url``)
+    where an HTTP target must listen; only a command translator uses them.
     """
     if breakage is not None and breakage not in target.launch_policies:
         raise Inexpressible(f"target {target.id!r} cannot be launched with a {breakage!r} policy")
@@ -204,7 +215,7 @@ def translate(
         return None
 
     if target.policy_translator == "command":
-        return _run_command_translator(target, intent, run_dir, breakage, upstream, python or sys.executable)
+        return _run_command_translator(target, intent, run_dir, breakage, upstream, python or sys.executable, listen)
 
     if target.policy_translator == "stub-allowlist":
         path = run_dir / "policy.stub.json"
