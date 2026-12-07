@@ -195,7 +195,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     out_root = _out_root(args, f"calibration-{run_id}")
     if out_root.exists() and any(out_root.iterdir()):
         raise CaseError(f"output directory {out_root} is not empty; evidence is never overwritten")
-    report = calibrate(suite, cases, out_root, _config(args, seed), jobs=args.jobs, progress=_progress(args.json or args.quiet))
+    report = calibrate(
+        suite, cases, out_root, _config(args, seed), jobs=args.jobs, progress=_progress(args.json or args.quiet), transport=args.transport
+    )
     report["seed"] = seed
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "calibration.json").write_text(render.to_json(report), encoding="utf-8", newline="\n")
@@ -361,6 +363,12 @@ def build_parser() -> argparse.ArgumentParser:
     cal = sub.add_parser("calibrate", help="prove that each case can fail, level by level", description="Run cases on the null baseline and on their positive-control targets, and compare with the declared per-level outcomes.")
     cal.add_argument("--case", action="append", metavar="ID", help="case id (repeatable); default: every case")
     cal.add_argument("--family", action="append", metavar="FAM", help="restrict to a family (repeatable)")
+    cal.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default="stdio",
+        help="calibrate over stdio (null-baseline) or MCP Streamable HTTP (null-baseline-http) (default: %(default)s)",
+    )
     common(cal, runs=True)
     cal.set_defaults(func=cmd_calibrate)
 

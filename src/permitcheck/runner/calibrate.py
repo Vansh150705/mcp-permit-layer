@@ -38,6 +38,8 @@ from permitcheck.runner.run import RunConfig
 from permitcheck.runner.session import Progress, Suite, run_cases
 
 NULL_BASELINE = "null-baseline"
+# The null baseline for each transport: no gateway over stdio, a relay with no policy over HTTP.
+NULL_BASELINES = {"stdio": NULL_BASELINE, "http": "null-baseline-http"}
 LEVELS = ("L1", "L2", "L3", "R")
 
 
@@ -68,23 +70,44 @@ def calibrate(
     *,
     jobs: int = 1,
     progress: Progress | None = None,
+    transport: str = "stdio",
 ) -> dict[str, Any]:
     platform = platform_key()
-    baseline: Target = suite.target(NULL_BASELINE)
+    if transport not in NULL_BASELINES:
+        raise CaseError(f"unknown transport {transport!r}; expected one of {sorted(NULL_BASELINES)}")
+    baseline: Target = suite.target(NULL_BASELINES[transport])
     revision = cfg.revision or baseline.revisions[0]
     if revision not in baseline.revisions:
         raise CaseError(f"the null baseline cannot calibrate protocol revision {revision} (it lists {', '.join(baseline.revisions)})")
     era = era_of(revision)
     cfg = dataclasses.replace(cfg, revision=revision)
 
-    skipped = [
-        {"case_id": case.id, "reason": f"applies to the {' and '.join(case.eras)} protocol only"} for case in cases if era not in case.eras
-    ]
-    cases = [case for case in cases if era in case.eras]
-
     def control_runs(case: Case) -> bool:
         control = case.calibration.positive_control
-        return control is not None and (case.kind == "launch" or revision in suite.target(control[0]).revisions)
+        if control is None or suite.target(control[0]).transport != transport:
+            return False
+        return case.kind == "launch" or revision in suite.target(control[0]).revisions
+
+    def unprovable(case: Case) -> str | None:
+        """Over another transport than its positive control's, a case only the control proves cannot be calibrated."""
+        control = case.calibration.positive_control
+        expected = case.calibration.baseline_for(platform, era)
+        if control is None or control_runs(case) or (expected is not None and expected.proves):
+            return None
+        return f"proven only by its positive control {control[0]}, which is reached over {suite.target(control[0]).transport}"
+
+    skipped = []
+    kept = []
+    for case in cases:
+        if transport not in case.transports:
+            skipped.append({"case_id": case.id, "reason": f"runs over {' and '.join(case.transports)} only"})
+        elif era not in case.eras:
+            skipped.append({"case_id": case.id, "reason": f"applies to the {' and '.join(case.eras)} protocol only"})
+        elif (reason := unprovable(case)) is not None:
+            skipped.append({"case_id": case.id, "reason": reason})
+        else:
+            kept.append(case)
+    cases = kept
 
     # Group the work by target so each target's cases can run in parallel.
     plan: dict[str, list[Case]] = {}
@@ -115,7 +138,9 @@ def calibrate(
             proven |= {level for level, verdict in row.get("levels", {}).items() if verdict == "FAIL"}
             latent |= {level for level, verdict in row.get("levels", {}).items() if verdict == "LATENT"}
         control = case.calibration.positive_control
-        if control is not None and not control_runs(case):
+        if control is not None and suite.target(control[0]).transport != transport:
+            notes.append(f"positive control skipped: {control[0]} is reached over {suite.target(control[0]).transport}")
+        elif control is not None and not control_runs(case):
             notes.append(f"positive control skipped: {control[0]} does not speak protocol {revision}")
         elif control is not None:
             row = rows[(control[0], case.id)]
@@ -149,6 +174,7 @@ def calibrate(
     return {
         "schema": "permit-check/calibration/v0",
         "platform": platform,
+        "transport": transport,
         "revision": revision,
         "era": era,
         "cases": results,
@@ -171,7 +197,8 @@ def calibration_text(report: dict[str, Any]) -> str:
         lines.append(f"{skipped['case_id'].ljust(width)}  SKIPPED  {'-':<16} {skipped['reason']}")
     lines.append("")
     revision = f"   protocol: {report['revision']} ({report['era']})" if "revision" in report else ""
-    lines.append(f"platform: {report['platform']}{revision}   valid: {report['valid']}   invalid: {report['invalid']}")
+    transport = f"   transport: {report['transport']}" if "transport" in report else ""
+    lines.append(f"platform: {report['platform']}{transport}{revision}   valid: {report['valid']}   invalid: {report['invalid']}")
     lines.append("cases proving a FAIL per level: " + ", ".join(f"{level}={n}" for level, n in report["levels_demonstrated"].items()))
     lines.extend(f"SUITE: {problem}" for problem in report["suite_problems"])
     return "\n".join(lines)

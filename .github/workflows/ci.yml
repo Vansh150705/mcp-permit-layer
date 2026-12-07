@@ -54,6 +54,12 @@ jobs:
         shell: bash
         run: $PY -m permitcheck.cli calibrate --revision 2025-11-25 --out runs/calibration-legacy --seed ci-${{ matrix.os }} --quiet
 
+      - name: Calibrate the catalogue over MCP Streamable HTTP (2026-07-28 and 2025-11-25)
+        shell: bash
+        run: |
+          $PY -m permitcheck.cli calibrate --transport http --out runs/calibration-http --seed ci-${{ matrix.os }} --quiet
+          $PY -m permitcheck.cli calibrate --transport http --revision 2025-11-25 --out runs/calibration-http-legacy --seed ci-${{ matrix.os }} --quiet
+
       - name: Full catalogue against the reference gateway (strict-latent)
         shell: bash
         run: $PY -m permitcheck.cli run --target reference-gateway --out runs/reference --seed ci-${{ matrix.os }} --strict-latent --quiet
