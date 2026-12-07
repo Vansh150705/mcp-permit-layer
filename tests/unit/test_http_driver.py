@@ -115,3 +115,19 @@ def test_waiting_for_a_listener():
     started = time.monotonic()
     assert not wait_until_listening(_Running(), "127.0.0.1", free, time.monotonic() + 0.5)
     assert time.monotonic() - started < 5
+
+
+def test_initialize_never_carries_a_session_id():
+    initialize = b'{"jsonrpc":"2.0","id":"i","method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+    assert "Mcp-Session-Id" not in as_dict(derived_headers(initialize, "2025-11-25", "stale"))
+
+
+def test_a_session_id_is_taken_only_from_a_successful_answer_to_initialize():
+    from permitcheck.runner.http_driver import session_from
+
+    initialize = b'{"jsonrpc":"2.0","id":"i","method":"initialize","params":{}}'
+    call = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}'
+    assert session_from(initialize, 200, "abc") == "abc"
+    assert session_from(initialize, 400, "abc") is None
+    assert session_from(call, 200, "abc") is None
+    assert session_from(initialize, 200, None) is None

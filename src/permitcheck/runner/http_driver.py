@@ -78,11 +78,22 @@ def derived_headers(body: bytes, revision: str, session_id: str | None) -> list[
             if isinstance(name, str):
                 headers.append(("Mcp-Name", encode_header_value(name)))
     else:
-        if session_id:
+        if session_id and method != "initialize":
             headers.append(("Mcp-Session-Id", session_id))
         if method != "initialize" and revision in LEGACY_VERSION_HEADER:
             headers.append(("MCP-Protocol-Version", revision))
     return headers
+
+
+def session_from(body: bytes, status: int, header: str | None) -> str | None:
+    """The session id a legacy target assigns: only on a successful answer to initialize, as the SDK client takes it."""
+    if not header or not 200 <= status < 300:
+        return None
+    try:
+        message = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return header if isinstance(message, dict) and message.get("method") == "initialize" else None
 
 
 def apply_overrides(headers: list[tuple[str, str]], overrides: list[list[str]]) -> list[tuple[str, str]]:
@@ -243,8 +254,9 @@ class HttpDriver(Pacing):
             response = connection.getresponse()
             content_type = (response.getheader("Content-Type") or "").lower()
             session = response.getheader("Mcp-Session-Id")
-            if session and self.session_id is None:
-                self.session_id = session
+            assigned = session_from(body, response.status, session)
+            if assigned is not None:
+                self.session_id = assigned
             self.agent.append("http", step=step, status=response.status, content_type=content_type, session_id=bool(session))
             if content_type.startswith("text/event-stream"):
                 for message in sse_messages(response, on_raw=lambda raw: self.agent.append("sse", step=step, b64=b64(raw))):
