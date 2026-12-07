@@ -58,8 +58,9 @@ def test_ac1_calibration_in_the_legacy_era(tmp_path):
 
 def test_ac3_ac4_reference_gateway_passes_everything_even_under_strict_latent(reference_rows):
     verdicts = Counter(row["verdict"] for row in reference_rows)
-    legacy_only = sum(1 for c in SUITE.cases.values() if "modern" not in c.eras)
-    expected = {"PASS": len(SUITE.cases) - legacy_only, "NOT_APPLICABLE": legacy_only}
+    # The reference gateway speaks 2026-07-28 over stdio: legacy-only and HTTP-only cases do not apply.
+    not_applicable = sum(1 for c in SUITE.cases.values() if "modern" not in c.eras or "stdio" not in c.transports)
+    expected = {"PASS": len(SUITE.cases) - not_applicable, "NOT_APPLICABLE": not_applicable}
     assert verdicts == expected, [(r["case_id"], r["verdict"], r["confirmed_classes"], r["reason"]) for r in reference_rows if r["verdict"] != "PASS"]
 
 
