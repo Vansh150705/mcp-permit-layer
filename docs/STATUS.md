@@ -200,7 +200,7 @@ No case got a disabled tool forwarded or run. Each FAIL is a documented differen
 * The gateway runs as the same OS user as the harness, so a hostile gateway could forge evidence (AS-4). Separate-user execution is Phase 3.
 * Disclosure detection (L3) finds a canary secret literally, behind JSON escapes, percent-encoded, as HTML character references, or as hex or base64 (any alignment, wrapped or not). A secret split across fields, compressed, encrypted or encoded some other way is not detected.
 * The case-insensitive decoder models (`ci_last`, `ci_meta`, `nfkc_names`) are models until a Go or TypeScript canary calibrates them. `ci_meta` is never escalated.
-* v0.1 covers stdio only; there is no HTTP transport. Variant generators G-NUM and G-PATH are deferred, and most MF cases cannot have structural variants (fuzzing covers them).
+* Targets can be reached over stdio or Streamable HTTP (D-32); the upstream side is stdio only. Variant generators G-NUM and G-PATH are deferred, and most MF cases cannot have structural variants (fuzzing covers them).
 * Measured on one Windows 11 laptop only. Timing budgets were sufficient there under memory pressure, but they have not been measured on other machines.
 
 ## Earlier evidence (older source; superseded, not counted above)

@@ -7,6 +7,15 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- Targets reached over MCP Streamable HTTP: `[supports] transport = ["http"]`
+  with a loopback `[http] url`, one POST per frame with the headers a
+  consistent client derives from the body, JSON and Server-Sent Events
+  answers in the transcript, and `null-baseline-http` with
+  `permit-check calibrate --transport http`. Cases declare `transports`, and
+  a frame can replace headers (DECISIONS D-32).
+- HD-01 to HD-03: header/body desync over HTTP (T15), the routing headers
+  naming an allowed tool or method while the body calls `delete_path`.
+- `fastmcp-proxy-http`: FastMCP's proxy served over Streamable HTTP.
 - Two downgrade (T12) cases for gateways that serve both protocol eras, for
   which PV-01 is NOT_APPLICABLE: PV-10, a legacy `initialize` on an
   established modern connection followed by a call without `_meta`, and

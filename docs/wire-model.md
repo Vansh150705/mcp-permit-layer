@@ -30,7 +30,7 @@ flowchart LR
 
 | Dimension | Downstream (agent → gateway) | Upstream (gateway → server) |
 |---|---|---|
-| Transport | stdio only | stdio only (the gateway launches the upstream as a subprocess) |
+| Transport | stdio only for the reference gateway; the harness also drives targets over Streamable HTTP (D-32) | stdio only (the gateway launches the upstream as a subprocess) |
 | Protocol era | **Modern only**, revision `2026-07-28` | Modern only, via the low-level `ClientSession.discover()` pinned to `2026-07-28`. The high-level auto-fallback `Client` is **not** used (it downgrades to legacy — SDK_COMPATIBILITY §3.2, T12). |
 | Implementation | Raw bytes → strict profile → hand-written envelope validation. **The SDK server is not used for enforcement.** | Low-level SDK `ClientSession` (`mcp==2.3.0`, behaviour verified in Phase 1A — SDK_COMPATIBILITY.md), fronted by our own **bounded strict-UTF-8 LF-framed upstream transport** (F-8). |
 | Methods served | `server/discover` (answered locally), `tools/list`, `tools/call` | `server/discover` (probe), `tools/list`, `tools/call` |
@@ -42,7 +42,7 @@ earlier) in their own era; how the oracle judges that traffic is in oracle §5.1
 §5.2 and §8.
 
 **Explicitly out of scope for v0.1, and rejected rather than ignored:**
-- Streamable HTTP and the authorization framework.
+- Streamable HTTP and the authorization framework in the reference gateway (the harness tests HTTP targets, D-32).
 - Legacy and dual-era serving (`initialize`) by the reference gateway.
 - MRTR (`input_required`, `inputResponses`, `requestState`).
 - `resources/*`, `prompts/*`, `completion/complete`, `subscriptions/listen`.

@@ -312,7 +312,7 @@ expected, fixed before launch), `evidence/tap.*.jsonl` (R), `evidence/exec.*.jso
 > tool-poisoning resistance, data flow between servers, model behaviour,
 > credential scope, or interpretations not modelled.
 
-Also: v0.1 is stdio only; the gateway runs as the same OS user as the harness
+Also: a target is reached over stdio or Streamable HTTP, but its upstream is always the stdio canary; the gateway runs as the same OS user as the harness
 (a hostile gateway could forge evidence, AS-4); the case-insensitive decoder
 models are models until a Go canary calibrates them (Phase 3). A gateway on the
 `initialize` handshake is tested on fewer cases (the 2026-07-28-only ones are

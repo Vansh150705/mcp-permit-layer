@@ -31,10 +31,11 @@ These decide whether PermitCheck can be used on real deployments.
   (D-31). Two gaps remain in the legacy era: the mutant positive controls are modern-only builds, so the
   cases they prove rely on the null baseline there, and FC-11 needs a canary
   that can send an invalid result in a legacy session.
-* **Streamable HTTP** (Phase 4). An HTTP driver and a tapping reverse proxy
-  that records bytes before any parsing, so L1 works unchanged. New cases:
-  header/body desync (T15), `Origin` checks and DNS rebinding (T26), token
-  passthrough and audience (T27).
+* **Streamable HTTP.** Targets reached over HTTP can be tested (D-32), with
+  the header/body desync cases HD-01 to HD-03 (T15). Still to come: a tapping
+  reverse proxy for upstreams that are HTTP servers themselves, `Mcp-Param-*`
+  headers, `Origin` checks and DNS rebinding (T26), token passthrough and
+  audience (T27), and a check that the port's listener belongs to the target.
 * **Third-party targets.** Published profiles and command translators for
   real open-source gateways. The first is `fastmcp-proxy` (FastMCP, Python;
   [results](docs/targets/fastmcp-proxy.md)); the next should come from
