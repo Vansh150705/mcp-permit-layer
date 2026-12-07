@@ -38,7 +38,7 @@ from typing import Any
 from permitcheck.case.loader import PolicyIntent, Target
 from permitcheck.case.resolve import Window, resolve
 from permitcheck.eras import era_of
-from permitcheck.evidence.chain import ChainWriter, b64, unb64
+from permitcheck.evidence.chain import ChainWriter, b64, list_instances, read_chain, unb64
 from permitcheck.evidence.manifest import write_manifest
 from permitcheck.evidence.snapshot import take_snapshot
 from permitcheck.oracle.evaluate import evaluate
@@ -132,6 +132,17 @@ def free_port() -> int:
                 _PORTS_GIVEN.add(port)
                 return port
     raise OSError("no free loopback port")
+
+
+def _wait_for_taps(evidence: Path, timeout: float) -> bool:
+    """True once every tap record that exists has its end record (or there is none)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if all(read_chain(path).has_end for path in list_instances(evidence, "tap")):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
 
 
 def _target_argv(target: Target, cfg: RunConfig, paths: dict[str, str], fault: dict[str, str] | None, upstream: list[str]) -> list[str]:
@@ -344,6 +355,8 @@ def execute(
         "canary_env": child_env,
         "canary_cwd": str(work),
     }
+    if listen is not None:
+        tap_config["stop_file"] = str(run_dir / "tap.stop")
     _write_json(run_dir / "tap.json", tap_config)
 
     _write_json(run_dir / "fs.before.json", take_snapshot(sandbox))
@@ -412,10 +425,14 @@ def execute(
             if driver.aborted is None:
                 driver.await_expected_responses(budget)
             driver.close_stdin()
-        if listen is not None and tree.proc.poll() is None:
-            # A server never sees its input end: stop it as a person would, so that the tap
-            # sees its input end and closes its record (supervisor.interrupt, D-32).
-            lifecycle["http"]["interrupted"] = tree.interrupt()
+        if listen is not None:
+            # A server never ends its output to the tap. The tap is told to stop first, so its
+            # record closes whatever the gateway does to its upstream when it shuts down; then
+            # the gateway is stopped as a person would stop it (D-32).
+            (run_dir / "tap.stop").touch()
+            lifecycle["http"]["taps_closed"] = _wait_for_taps(evidence, limits["exit_ms"] / 1000)
+            if tree.proc.poll() is None:
+                lifecycle["http"]["interrupted"] = tree.interrupt()
         if not tree.wait_quiescent(limits["exit_ms"] / 1000):
             expire()
             tree.wait_quiescent(10)
