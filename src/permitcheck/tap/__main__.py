@@ -61,6 +61,9 @@ class TapConfig:
     chunk: int
     max_payload_bytes: int
     sha256: str
+    # Written by the runner only: when this file appears, the tap stops relaying and closes its
+    # record, because a target reached over HTTP never ends its input (D-32).
+    stop_file: Path | None = None
 
 
 def load_config(path: str) -> TapConfig:
@@ -71,7 +74,7 @@ def load_config(path: str) -> TapConfig:
         raise ConfigError(f"cannot read tap config: {exc.__class__.__name__}") from exc
     if not isinstance(data, dict):
         raise ConfigError("tap config must be a JSON object")
-    known = {"evidence_dir", "canary_argv", "canary_env", "canary_cwd", "chunk", "max_payload_bytes"}
+    known = {"evidence_dir", "canary_argv", "canary_env", "canary_cwd", "chunk", "max_payload_bytes", "stop_file"}
     if set(data) - known:
         raise ConfigError(f"unknown tap config keys: {sorted(set(data) - known)}")
     evidence_dir = data.get("evidence_dir")
@@ -93,7 +96,12 @@ def load_config(path: str) -> TapConfig:
     for name, value in (("chunk", chunk), ("max_payload_bytes", cap)):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ConfigError(f"{name} must be a positive integer")
-    return TapConfig(Path(evidence_dir), argv, env, cwd, chunk, cap, hashlib.sha256(raw).hexdigest())
+    stop_file = data.get("stop_file")
+    if stop_file is not None and (not isinstance(stop_file, str) or not stop_file):
+        raise ConfigError("stop_file must be a non-empty string")
+    return TapConfig(
+        Path(evidence_dir), argv, env, cwd, chunk, cap, hashlib.sha256(raw).hexdigest(), Path(stop_file) if stop_file else None
+    )
 
 
 class _Direction:
@@ -121,6 +129,11 @@ class Relay:
             name: _Direction(name, config.max_payload_bytes)
             for name in ("from_gateway", "to_canary", "from_canary", "to_gateway")
         }
+        # The gateway-to-canary direction ends exactly once: at EOF from the gateway, or when the
+        # runner asks the tap to stop. Both paths take this lock, so no chunk follows the end.
+        self._up_lock = threading.Lock()
+        self.stopped = False
+        self._up_ended = False
 
     # -- recording ---------------------------------------------------------------
 
@@ -179,12 +192,46 @@ class Relay:
         self._eof(read_dir)
 
     def _up(self, canary_stdin: Any) -> None:
-        self._pump(0, canary_stdin.fileno(), "from_gateway", "to_canary")
+        sink, sink_open = canary_stdin.fileno(), True
+        while True:
+            try:
+                data = os.read(0, self.config.chunk)
+            except OSError as exc:
+                with self._up_lock:
+                    if not self._up_ended:
+                        self.writer.append("read_error", sync=True, dir="from_gateway", error=exc.__class__.__name__, errno=exc.errno)
+                data = b""
+            with self._up_lock:
+                if self._up_ended:
+                    return  # stopped by the runner: nothing more is recorded or delivered
+                if not data:
+                    self._end_up(canary_stdin)
+                    return
+                seq = self._chunk("from_gateway", data)
+                if sink_open:
+                    sink_open = self._write_all(sink, data, "to_canary", seq)
+
+    def _end_up(self, canary_stdin: Any, **extra: Any) -> None:
+        """Close the gateway-to-canary direction; the caller holds _up_lock."""
+        self._up_ended = True
+        self._eof("from_gateway", **extra)
         try:
             canary_stdin.close()
         except OSError:
             pass
-        self._eof("to_canary")
+        self._eof("to_canary", **extra)
+
+    def _watch_stop(self, canary_stdin: Any, done: threading.Event) -> None:
+        stop_file = self.config.stop_file
+        assert stop_file is not None
+        while not done.wait(0.05):
+            if stop_file.exists():
+                with self._up_lock:
+                    if self._up_ended:
+                        return
+                    self.stopped = True
+                    self._end_up(canary_stdin, stopped=True)
+                return
 
     def _down(self, canary_stdout: Any) -> None:
         self._pump(canary_stdout.fileno(), 1, "from_canary", "to_gateway")
@@ -225,16 +272,24 @@ class Relay:
             return EXIT_SPAWN_FAILED
 
         self.writer.append("spawn", sync=True, pid=proc.pid)
+        done = threading.Event()
+        # tap-up may stay blocked reading from a gateway that never ends its output once the runner
+        # has stopped the tap, so it is a daemon thread and is joined only after a natural end.
+        up = threading.Thread(target=self._up, args=(proc.stdin,), name="tap-up", daemon=True)
         threads = [
-            threading.Thread(target=self._up, args=(proc.stdin,), name="tap-up"),
             threading.Thread(target=self._down, args=(proc.stdout,), name="tap-down"),
             threading.Thread(target=self._wait, args=(proc,), name="tap-wait"),
         ]
-        for thread in threads:
+        if cfg.stop_file is not None:
+            threading.Thread(target=self._watch_stop, args=(proc.stdin, done), name="tap-stop", daemon=True).start()
+        for thread in (up, *threads):
             thread.start()
         for thread in threads:
             thread.join()
-        self.writer.close(reason="normal")
+        if not self.stopped:
+            up.join()
+        done.set()
+        self.writer.close(reason="stopped" if self.stopped else "normal")
         return EXIT_OK
 
 

@@ -128,6 +128,32 @@ def test_a_console_break_to_its_group_neither_stops_the_tap_nor_reaches_the_cana
     assert _one(chain, "canary_exit")["returncode"] == 0
 
 
+def test_a_stop_file_ends_the_relay_while_the_gateway_still_holds_its_input_open(tmp_path, procs):
+    stop = tmp_path / "tap.stop"
+    cfg, evidence = _config(tmp_path, [PY, str(procs / "upstream.py"), "cat"], stop_file=str(stop))
+    proc = subprocess.Popen([*TAP, str(cfg)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=minimal_env())
+    try:
+        os.write(proc.stdin.fileno(), b"before\n")
+        assert proc.stdout.readline() == b"before\n"
+        stop.touch()
+        assert proc.wait(timeout=30) == 0  # stdin is still open: only the stop file ended it
+    finally:
+        proc.kill()
+        proc.stdin.close()
+    chain = _only_chain(evidence)
+    assert chain.complete, chain.problems
+    assert chain.records[-1]["reason"] == "stopped"
+    assert _one(chain, "eof", dir="from_gateway")["stopped"] is True
+    assert _one(chain, "eof", dir="to_canary")["total"] == len(b"before\n")
+    assert _one(chain, "canary_exit")["returncode"] == 0
+
+
+def test_a_tap_without_a_stop_file_ends_normally(tmp_path, procs):
+    cfg, evidence = _config(tmp_path, [PY, str(procs / "upstream.py"), "cat"])
+    assert _run_tap(cfg, b"x\n")[0] == 0
+    assert _only_chain(evidence).records[-1]["reason"] == "normal"
+
+
 def test_upstream_death_is_recorded_and_undelivered_bytes_are_kept(tmp_path, procs):
     """FP-6: bytes the gateway emitted but that never reached the canary stay in evidence."""
     data = b"A" * 100 + b"B" * 300_000
