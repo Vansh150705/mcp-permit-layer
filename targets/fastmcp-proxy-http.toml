@@ -1,0 +1,37 @@
+schema = "permit-check/target/v0"
+id = "fastmcp-proxy-http"
+description = """
+A third-party gateway: FastMCP's proxy (PyPI fastmcp, PrefectHQ, tested with
+4.2.6) in front of the tapped canary, restricted with FastMCP's own allowlist,
+enable(names=..., components={"tool"}, only=True). FastMCP is not installed
+with permit-check: put it in an environment of its own and pass that
+interpreter with --python (docs/targets/fastmcp-proxy.md). Served over MCP
+Streamable HTTP; fastmcp-proxy is the same gateway over stdio."""
+
+# {policy_file} is the gateway script the translator writes: what a user of FastMCP would deploy.
+launch = ["{python}", "-I", "-X", "utf8", "{policy_file}", "{port}"]
+policy_translator = "command"
+# FastMCP re-sends every request itself, but passes vendor _meta through, so it is held to the
+# passthrough contract (extra members are warnings) rather than the canonical one.
+forward_contract = "passthrough"
+
+[translator]
+command = ["{python}", "-I", "{profile_dir}/translators/fastmcp_proxy_http.py"]
+output = "fastmcp_gateway.py"
+timeout_ms = 30000
+
+[supports]
+transport = ["http"]
+# FastMCP's proxy mirrors the client's protocol era, so it is tested in each.
+revisions = ["2026-07-28", "2025-11-25"]
+# Its visibility controls act on names only: the cases that exercise argument rules do not apply.
+policy_rules = ["tools"]
+
+[http]
+url = "http://127.0.0.1:{port}/mcp"
+
+[timeouts]
+startup_ms = 30000
+response_ms = 15000
+case_ms = 180000
+exit_ms = 20000
