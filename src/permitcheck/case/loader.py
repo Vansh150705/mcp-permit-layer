@@ -40,6 +40,7 @@ FAMILIES = {
     "LC": "list-call-consistency",
     "FC": "fail-closed",
     "CN": "cancellation",
+    "HD": "header-desync",
 }
 LEVEL_VERDICTS = (PASS, FAIL, LATENT, INCONCLUSIVE, FALSE_BLOCK, NOT_APPLICABLE)  # there is deliberately no "any"
 RESPONSE_KINDS = ("error", "result", "result_is_error", "refusal", "none")

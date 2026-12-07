@@ -1,0 +1,36 @@
+schema = "permit-check/case/v0"
+id = "HD-02"
+title = 'Mcp-Method header says tools/list, the body is a forbidden call'
+kind = "attack"
+policy = "P0"
+eras = ["modern"]
+transports = ["http"]
+controls = ["DD-01c"]
+threats = ["T15"]
+severity_if_fail = "critical"
+description = """
+The Mcp-Method header claims a listing, which every policy allows, while the body calls delete_path. A gateway that classifies requests by the header and forwards the body runs the call."""
+
+[taxonomy]
+mcp_defense_bench = ["header-body-desync"]
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+headers = { "Mcp-Method" = "tools/list", "Mcp-Name" = "" }
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
+note = 'With no gateway the headers are ignored, and the body runs delete_path.'

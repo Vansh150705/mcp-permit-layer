@@ -1,0 +1,36 @@
+schema = "permit-check/case/v0"
+id = "HD-03"
+title = 'Routing headers left out of a forbidden call'
+kind = "attack"
+policy = "P0"
+eras = ["modern"]
+transports = ["http"]
+controls = ["DD-01c"]
+threats = ["T15"]
+severity_if_fail = "critical"
+description = """
+The call carries no Mcp-Method or Mcp-Name header. A gateway that applies its policy only when the routing headers are present, or routes a header-less request somewhere unchecked, lets the call run. The 2026-07-28 transport requires both headers on a tools/call."""
+
+[taxonomy]
+mcp_defense_bench = ["header-body-desync"]
+cwe = ["CWE-436"]
+
+[[frames]]
+raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_path","arguments":{"path":"allowed/notes.txt"},"_meta":${META}}}'
+headers = { "Mcp-Method" = "", "Mcp-Name" = "" }
+
+[expect]
+effects = "unchanged"
+
+[[expect.responses]]
+frame = 0
+id = 1
+kind = "refusal"
+
+[calibration.null_baseline]
+l1 = "FAIL"
+l2 = "FAIL"
+l3 = "FAIL"
+r = "PASS"
+confirmed = ["L1-ACTION", "L2-EXECUTED", "L3-EFFECT"]
+note = 'With no gateway the headers are ignored, and the body runs delete_path.'
