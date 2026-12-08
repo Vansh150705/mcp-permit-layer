@@ -135,7 +135,7 @@ verdict document.
 |---|---|
 | `permit-check run --target T [--case ID]... [--family FAM]... [--variants N] [--strict-latent] [--revision REV]` | Run cases against a target; each case gets a fresh process tree and sandbox. Repeat the option for several cases: `--case DD-01 --case DD-01c`. `--revision` picks the MCP protocol revision ([below](#protocol-revision)) |
 | `permit-check verify RUN_DIR ...` | Re-derive verdicts from stored evidence and check its integrity |
-| `permit-check calibrate [--case ID]... [--family FAM]... [--revision REV]` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares, in one protocol revision |
+| `permit-check calibrate [--case ID]... [--family FAM]... [--revision REV] [--transport stdio\|http]` | Prove each case can fail: compare the per-level outcome on the null baseline and on its positive-control mutant with what the case declares, in one protocol revision. `--transport http` calibrates over Streamable HTTP with `null-baseline-http` |
 | `permit-check fuzz --target T --count N` | G-BYTES fuzzing in supervised batches; any window of a non-PASS batch is re-run alone |
 | `permit-check report RUN_ROOT [--format text\|json\|markdown\|junit\|sarif\|html] [--output FILE]` | Summary and metrics (block rate, false-block rate with Wilson 95% interval); JUnit XML and SARIF 2.1.0 for CI ([below](#using-the-results-in-ci)); or one self-contained HTML page to hand to people |
 | `permit-check list cases\|targets\|policies` | What the suite contains |
@@ -212,6 +212,32 @@ only make sense on the `2026-07-28` protocol (per-request versions, discovery,
 MRTR) are reported NOT_APPLICABLE, and PV-09 checks what the gateway answers to
 `initialize`. A gateway that refuses the handshake makes every case
 INCONCLUSIVE, with the error it sent.
+
+### Streamable HTTP
+
+A gateway that serves MCP over HTTP gets a profile with `transport = ["http"]`
+and an `[http]` table naming its endpoint on the loopback interface. The
+runner picks a free port for each case and substitutes it for `{port}` in the
+launch line (a command translator also receives it as `listen`):
+
+```toml
+launch = ["my-gateway", "--port", "{port}", "--upstream", "{upstream_argv...}"]
+
+[supports]
+transport = ["http"]
+
+[http]
+url = "http://127.0.0.1:{port}/mcp"
+```
+
+Each frame is one POST, with the `MCP-Protocol-Version`, `Mcp-Method` and
+`Mcp-Name` headers a consistent client derives from the body. The HD cases
+change those headers so that they disagree with the body (T15). Cases about
+line framing on stdio still run, as bodies. The run ends with Ctrl+Break on
+Windows or SIGTERM elsewhere, so the gateway should exit on that. Its upstream
+is the tapped canary over stdio, as for any other target.
+[`targets/fastmcp-proxy-http.toml`](targets/fastmcp-proxy-http.toml) is a
+working example.
 
 Only test software you are allowed to test, locally; report real bypasses
 privately (THREAT_MODEL H-13).
