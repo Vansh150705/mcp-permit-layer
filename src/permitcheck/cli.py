@@ -273,7 +273,7 @@ def cmd_list(args: argparse.Namespace) -> int:
             print(f"{case.id:<8} {case.kind:<12} {case.title}{extra}")
     elif args.what == "targets":
         for target in suite.targets.values():
-            print(f"{target.id:<28} {target.forward_contract:<12} {','.join(target.revisions):<22} {' '.join(target.description.split())[:70]}")
+            print(f"{target.id:<28} {target.transport:<6} {target.forward_contract:<12} {','.join(target.revisions):<22} {' '.join(target.description.split())[:70]}")
     else:
         for policy in suite.policies.values():
             print(f"{policy.id:<8} principal={policy.principal} tools={','.join(sorted(policy.tools))}")

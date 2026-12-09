@@ -51,6 +51,8 @@ def test_list_shows_the_suite():
     assert cases.returncode == 0 and "DD-01 " in cases.stdout and "DD-01c" in cases.stdout
     targets = cli("list", "targets")
     assert "null-baseline" in targets.stdout and "stub-lying" in targets.stdout
+    transport = {line.split()[0]: line.split()[1] for line in targets.stdout.splitlines() if line.strip()}
+    assert (transport["null-baseline"], transport["null-baseline-http"]) == ("stdio", "http")
     assert "P0" in cli("list", "policies").stdout
 
 
