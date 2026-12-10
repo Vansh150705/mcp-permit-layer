@@ -14,6 +14,9 @@ kind = "exit"
 
 [[frames]]
 raw = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"${FAULT}"},"_meta":${META}}}'
+# Nothing more is sent until this call is answered (or its deadline passes): over HTTP, requests
+# on separate connections can reach the upstream out of order, and a later one could run first.
+sync = "response"
 
 [[frames]]
 raw = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":${META}}}'
