@@ -109,9 +109,14 @@ All notable changes to this project. The format follows
   release. The `clientInfo` permit-check sends on the wire still says
   `0.1.0`, so the bytes of a case do not change with the version.
 - Run summaries and every report format record the protocol revision, and
-  `permit-check list targets` shows the revisions each target speaks. A launch
-  case, which sends nothing, runs in the target's own revision when the run's
-  is not one the target speaks.
+  `permit-check list targets` shows the revisions and the transport of each
+  target. A launch case, which sends nothing, runs in the target's own
+  revision when the run's is not one the target speaks.
+- FC-12 sends nothing after the call that kills the upstream until that call
+  is answered or its deadline passes. Over Streamable HTTP each request
+  travels on its own connection, and the end sentinels could reach the
+  upstream before the planted fault, so the case was INVALID on the null
+  baseline about half the time.
 - The canary declares all four MCP tool annotations (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`, `openWorldHint`) on every tool, and its
   tests check each one against what the tool does: a read-only tool leaves the
