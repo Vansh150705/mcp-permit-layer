@@ -25,6 +25,8 @@ permit-check runner ──stdin/stdout──▶ target under test ──stdin/st
 * The canary is a real `mcp==2.3.0` low-level `Server`. Each handler writes an
   execution record, fsynced, before doing anything else.
 * The **null baseline** target is the tap itself: no gateway, nothing enforced.
+  Over Streamable HTTP it is `permitcheck_targets.http_bridge` in front of the
+  tap, which relays every POST body and checks nothing (`null-baseline-http`).
 
 ## 2. Packages and their boundaries
 
@@ -33,7 +35,7 @@ permit-check runner ──stdin/stdout──▶ target under test ──stdin/st
 | `permitcheck` | Runner, driver, tap, evidence, oracle, reports, CLI | **Python standard library only** | anything third-party; `permitlayer*` |
 | `permitcheck.oracle` | Pure function of a run directory | `permitcheck.oracle`, `permitcheck.evidence`, `permitcheck.jcs` | runner, tap, canary, any gateway |
 | `permitcheck_canary` | The canary upstream | stdlib, `permitcheck` (evidence writer, JCS, catalogue), `mcp`, `mcp_types`, `anyio` | `permitlayer*` |
-| `permitcheck_targets` | Demonstration stubs (honest / lying / dead / fabricate) | stdlib, `permitcheck.jcs` | `permitlayer*` |
+| `permitcheck_targets` | Demonstration stubs (honest / lying / dead / fabricate) and the HTTP null baseline (`http_bridge`) | stdlib, `permitcheck.jcs` | `permitlayer*` |
 | `permitlayer` | Reference gateway | stdlib, `mcp`, `mcp_types`, `anyio`, `pydantic` | `permitcheck*` |
 | `permitlayer_mutants` | Positive-control gateways (one control removed each) | `permitlayer` | `permitcheck*` |
 
@@ -53,6 +55,7 @@ runs/<run-id>/<target>/<case>/
   frames.bin              the case's frames, concatenated
   applicability.json      only when the case could not run (NOT_APPLICABLE)
   tap.json, canary.json   configuration written by the runner, read by the children
+  tap.stop                HTTP targets only: written by the runner to end the tap's relay
   policy.toml | policy.stub.json   the target's translated policy (built-in translators)
   policy/<output>         the configuration a command translator wrote (runner/policy.py)
   translator.request.json, translator.stdout.log, translator.stderr.log
@@ -60,12 +63,15 @@ runs/<run-id>/<target>/<case>/
   hmac.key                per-run audit key handed to the target
   fs.before.json          S0
   fs.after.json           S1 (taken only after the whole process tree has exited)
-  lifecycle.json          exit codes, quiescence, forced termination, driver timings
+  lifecycle.json          exit codes, quiescence, forced termination, driver timings;
+                          for HTTP targets also host, port, url, ready, taps_closed, interrupted
   gut.stderr.log          target stderr (capped)
+  gut.stdout.log          HTTP targets only: target stdout (capped); over stdio it is G
   evidence/               OUTSIDE the sandbox (FP-5)
     tap.<instance>.jsonl     R  (one exclusive-create file per tap instance)
     exec.<instance>.jsonl    X  (one per canary instance)
-    agent.<instance>.jsonl   G  (driver input and target output)
+    agent.<instance>.jsonl   G  (driver input and target output; over HTTP also the request
+                             headers and each response's status, http and sse records)
     canary.<instance>.stderr.log
   audit/                  A  (the target's own log; advisory)
   sandbox/                guard boundary == snapshot boundary
