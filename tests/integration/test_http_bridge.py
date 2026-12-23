@@ -59,7 +59,8 @@ def test_a_notification_is_relayed_and_accepted(bridge):
     body = b'{"jsonrpc":"2.0","method":"notifications/initialized"}'
     assert post(port, body)[0] == 202
     deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not log.exists():
+    # The upstream creates its log before it writes to it: wait for the line, not for the file.
+    while time.monotonic() < deadline and not (log.exists() and log.read_bytes().endswith(b"\n")):
         time.sleep(0.05)
     assert log.read_bytes() == body + b"\n"
 
