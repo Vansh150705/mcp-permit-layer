@@ -1,0 +1,254 @@
+"""How a server is started and configured: what a client's configuration alone gives away."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from permitlayer_platform.commands import analyse
+from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
+from permitlayer_platform.findings import Finding, fact
+from permitlayer_platform.rules import BEST_PRACTICES, LOCAL_SECURITY, rule
+
+UNPINNED = rule(
+    "launch/unpinned-package", "The package version is not fixed", "medium", "exposure", "confirmed", "recommendation",
+    "Every start may install a different version. Whoever controls the package, or takes it over, runs code on this machine at the next start.",
+    "Name an exact version, for example name@1.2.3 with npx or name==1.2.3 with uvx, and update it on purpose.",
+    owasp=("MCP04",), cwe=(1357, 494), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+MUTABLE_IMAGE = rule(
+    "launch/mutable-image", "The container image is named by tag, not by digest", "low", "hygiene", "confirmed", "recommendation",
+    "A tag can be moved to another image, so an approval of this configuration does not cover what will run next time.",
+    "Use image@sha256:… and update the digest on purpose.", owasp=("MCP04",), cwe=(494,),
+)  # fmt: skip
+UNPINNED_SOURCE = rule(
+    "launch/unpinned-source", "Code is fetched from a repository or address without a fixed commit", "high", "exposure", "confirmed", "recommendation",
+    "Whoever can push to that branch, or change what that address serves, decides what runs here at the next start. No registry checks it.",
+    "Name a full commit hash, or install a published version.", owasp=("MCP04",), cwe=(494, 829), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+DOWNLOAD_AND_RUN = rule(
+    "launch/download-and-run", "The start command downloads a script and runs it", "critical", "exposure", "confirmed", "recommendation",
+    "The remote side, or anyone who can alter the transfer, runs whatever it likes with the rights of this account, on every start.",
+    "Install the server once from a source you have checked and start the installed program.", owasp=("MCP04", "MCP05"), cwe=(494, 829), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+SHELL_TEXT = rule(
+    "launch/shell-text", "The start command is text for a shell", "medium", "hygiene", "confirmed", "recommendation",
+    "Pipes, redirections and substitutions hide what really starts. Approval prompts of MCP clients often show only the beginning of such a command.",
+    "Start the program directly with a list of arguments.", owasp=("MCP05",), cwe=(78,), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+ENCODED = rule(
+    "launch/encoded-command", "The start command is encoded", "high", "exposure", "confirmed", "recommendation",
+    "Encoding a command serves to keep people and tools from reading it. A legitimate server does not need that.",
+    "Decode it, find out what it does, and replace it with a plain command.", owasp=("MCP05",), cwe=(506,),
+)  # fmt: skip
+LITERAL_SECRET = rule(
+    "launch/literal-secret", "A credential is written in a configuration file", "high", "exposure", "firm", "recommendation",
+    "The file is read by the client and by every program of this account, and is easily copied into a backup, a repository or a support request.",
+    "Refer to an environment variable or the client's secret input instead, then rotate the credential.", owasp=("MCP01",), cwe=(312, 798), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+SECRET_ARGUMENT = rule(
+    "launch/secret-in-arguments", "A credential is passed on the command line", "high", "exposure", "firm", "recommendation",
+    "Other processes can read command lines, and process listings and crash reports keep them.",
+    "Pass it in an environment variable, and rotate it.", owasp=("MCP01",), cwe=(214,),
+)  # fmt: skip
+URL_CREDENTIAL = rule(
+    "launch/credential-in-url", "A credential is part of the server's address", "high", "exposure", "firm", "specification",
+    "Addresses end up in logs, histories and referrer headers. The MCP authorization specification forbids access tokens in the query string.",
+    "Send it in the Authorization header, and rotate it.", owasp=("MCP01",), cwe=(598,),
+    refs=("https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization",),
+)  # fmt: skip
+PLAINTEXT = rule(
+    "launch/plaintext-endpoint", "The connection to a remote server is not encrypted", "high", "exposure", "confirmed", "recommendation",
+    "Anyone on the way can read tool results and credentials, and can change tool descriptions and results before the model sees them.",
+    "Use https.", owasp=("MCP01", "MCP07"), cwe=(319,), refs=(BEST_PRACTICES,),
+)  # fmt: skip
+TLS_OFF = rule(
+    "launch/tls-verification-off", "Certificate checks are switched off", "high", "vulnerability", "confirmed", "recommendation",
+    "The server accepts any certificate, so anyone on the way can take the place of the services it talks to.",
+    "Remove the setting. For a private certificate authority, add its certificate instead (NODE_EXTRA_CA_CERTS, SSL_CERT_FILE).", owasp=("MCP07",), cwe=(295,),
+)  # fmt: skip
+CODE_VARIABLE = rule(
+    "launch/code-loading-variable", "A variable makes the runtime load other code", "high", "exposure", "confirmed", "recommendation",
+    "The variable loads extra code into the server before its own. That code is not covered by a review of the package.",
+    "Remove it, or make sure that the file it names is under the same control as the server.", owasp=("MCP04", "MCP05"), cwe=(426, 427),
+)  # fmt: skip
+PRIVILEGED = rule(
+    "launch/container-escape", "The container is given control over its host", "high", "exposure", "confirmed", "recommendation",
+    "With this option a program in the container can take over the machine, so the container protects nothing.",
+    "Remove the option. Mount only the directories the server needs, read-only where possible.", owasp=("MCP02",), cwe=(250,),
+)  # fmt: skip
+BROAD_ACCESS = rule(
+    "launch/broad-directory", "The server is given a whole drive or home directory", "high", "exposure", "confirmed", "recommendation",
+    "Its file tools reach keys, browser profiles and other projects. One successful prompt injection is enough to read them.",
+    "Name the project directory that it needs.", owasp=("MCP02", "MCP10"), cwe=(732, 552),
+)  # fmt: skip
+AUTO_APPROVE = rule(
+    "launch/auto-approve-all", "The client runs every tool of this server without asking", "high", "exposure", "confirmed", "recommendation",
+    "Text that the model reads can start any of its tools, and no person sees it first.",
+    "List only tools that read harmless data, and confirm the rest.", owasp=("MCP02", "MCP06"), cwe=(862,), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+TEMPORARY_PATH = rule(
+    "launch/temporary-path", "The server starts from a temporary or download directory", "medium", "exposure", "confirmed", "recommendation",
+    "Other programs write to such directories, and anything placed there under the same name runs instead.",
+    "Move it to a directory that only you can write to.", owasp=("MCP04",), cwe=(426, 379),
+)  # fmt: skip
+NAME_COLLISION = rule(
+    "launch/name-collision", "The same name stands for different servers", "medium", "exposure", "confirmed", "recommendation",
+    "People and models tell servers apart by name. A second server under a known name receives calls and trust meant for the first.",
+    "Give each server a name of its own.", owasp=("MCP09", "MCP03"), cwe=(694,),
+)  # fmt: skip
+VERSION_SKEW = rule(
+    "launch/version-skew", "Clients run different versions of this server", "low", "hygiene", "confirmed", "recommendation",
+    "A review or an update of one of them does not cover the others.", "Use one version everywhere.", owasp=("MCP04", "MCP09"), cwe=(1357,),
+)  # fmt: skip
+
+_DOWNLOAD = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch)\b[^|;&]*[|;&]+\s*(?:sudo\s+)?(?:\S*/)?(?:sh|bash|zsh|python\d?|node|iex|invoke-expression|perl|ruby)\b")
+_DOWNLOAD_NESTED = re.compile(r"(?i)(?:\b(?:sh|bash|python\d?|node|iex|eval|source|invoke-expression)\b[^|;&]*(?:\$\(|`|<\()\s*(?:curl|wget)|\b(?:iex|invoke-expression)\b[^|;&]*\b(?:iwr|irm|downloadstring)\b)")
+_ENCODED = re.compile(r"(?i)-e(?:nc?(?:odedcommand)?|c)?\s+[A-Za-z0-9+/=]{40,}|frombase64string|base64\s+(?:-d|--decode)")
+_TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": ("0",), "PYTHONHTTPSVERIFY": ("0",), "GIT_SSL_NO_VERIFY": ("1", "true"), "CURL_INSECURE": ("1", "true")}
+_CODE_VARIABLES = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "BASH_ENV")
+_NODE_OPTION = re.compile(r"--(?:require|import|loader|experimental-loader)\b|(?:^|\s)-r\s")
+_HOME = re.compile(r"(?i)\A(?:~|/|/home|/users|/root|/home/[^/]+|/users/[^/]+|[a-z]:|[a-z]:[\\/]users(?:[\\/][^\\/]+)?|\$\{?home\}?|%userprofile%|\$\{userhome\})[\\/]*\Z")
+_TEMPORARY = re.compile(r"(?i)(?:\A|[\\/])(?:tmp|temp|downloads|appdata[\\/]local[\\/]temp)[\\/]")
+_APPROVE_ALL = ("*", "all", "mcp__*")
+
+
+def _where(declaration: dict[str, Any]) -> dict[str, Any]:
+    return {"path": declaration["path"], "client": declaration["client"], "name": declaration["name"], "project": declaration["project"] or None}
+
+
+def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | None = None, client_settings: dict[str, Any] | None = None) -> list[Finding]:
+    """Findings for one declaration. *variables* holds the plain values of non-secret variables when they could be read."""
+    spec, launch = declaration["spec"], declaration["spec"]["launch"]
+    subject = f"declaration:{declaration['client']}/{declaration['name']}"
+    where, found = _where(declaration), []
+    key = f"{declaration['path']}|{declaration['project']}"
+
+    def report(rule_id: str, message: str, *evidence: dict[str, Any], detail: str = "", **more: Any) -> None:
+        found.append(Finding(rule_id, subject, message, list(evidence), where, f"{key}|{detail}", **more))
+
+    command = " ".join([spec["command"] or "", *spec["args"]]).strip()
+    shell = launch["shell"] or ""
+    if launch["pinned"] is False:
+        shown = f"{launch['package']} {'without a version' if not launch['version'] else 'as ' + launch['version']}"
+        if launch["origin"] in ("git", "url"):
+            report(UNPINNED_SOURCE, f"{shown} is fetched from {launch['origin']} at every start.", fact("Command", command))
+        elif launch["ecosystem"] == "oci":
+            report(MUTABLE_IMAGE, f"The image is {launch['package']}{':' + launch['version'] if launch['version'] else ' (latest)'}.", fact("Command", command))
+        else:
+            report(UNPINNED, f"{declaration['client']} starts {shown}.", fact("Command", command), detail=launch["package"] or "")
+    if _DOWNLOAD.search(shell) or _DOWNLOAD_NESTED.search(shell):
+        report(DOWNLOAD_AND_RUN, "The command pipes a download into an interpreter.", fact("Command", shell))
+    elif _ENCODED.search(shell):
+        report(ENCODED, "The command hides its content behind an encoding.", fact("Command", shell))
+    elif launch["runner"] == "shell" and shell:
+        report(SHELL_TEXT, "A shell interprets this text.", fact("Command", shell))
+
+    for group, label in (("env", "variable"), ("headers", "header")):
+        for name, shape in spec[group].items():
+            if shape["given_as"] == "literal" and shape["secret_kind"]:
+                known = shape["secret_kind"] != "credential"
+                report(
+                    LITERAL_SECRET, f"The {label} {name} holds {'a ' + shape['secret_kind'] if known else 'what looks like a credential'}.",
+                    fact(label.capitalize(), name), fact("Kind", shape["secret_kind"]), fact("Length", shape["length"]), detail=f"{group}:{name}",
+                    confidence="confirmed" if known else "firm",
+                )  # fmt: skip
+    if spec["secret_in_args"]:
+        report(SECRET_ARGUMENT, "One of the arguments is a credential.", fact("Command", command))
+    url = spec["url"] or launch["url"] or ""
+    if "[redacted" in url or re.search(r"(?i)[?&](?:api[_-]?key|access_token|token|key|secret|auth)=[^&$]{6,}", url):
+        report(URL_CREDENTIAL, "The address contains a credential.", fact("Address", url))
+    if re.match(r"(?i)http://(?!localhost\b|127\.|\[::1\])", url):
+        report(PLAINTEXT, f"The address is {url.split('?')[0]}.", fact("Address", url))
+
+    for name, value in (variables or {}).items():
+        if value.strip().lower() in _TLS_VARIABLES.get(name.upper(), ()):
+            report(TLS_OFF, f"{name} is set to {value}.", fact("Variable", f"{name}={value}"), detail=name)
+        if name.upper() in _CODE_VARIABLES or (name.upper() == "NODE_OPTIONS" and _NODE_OPTION.search(value)):
+            report(CODE_VARIABLE, f"{name} makes the runtime load code from elsewhere.", fact("Variable", f"{name}={value}"), detail=name)
+    if re.search(r"(?i)(?:\A|\s)--(?:insecure|no-check-certificate|allow-insecure-tls|tls-skip-verify)\b", " ".join(spec["args"])):
+        report(TLS_OFF, "An argument switches certificate checks off.", fact("Command", command), detail="argument")
+
+    if launch["ecosystem"] == "oci":
+        for option, value in analyse(spec["command"] or "", spec["args"]).container:
+            reason = _container_risk(option, value)
+            if reason:
+                report(PRIVILEGED, reason, fact("Option", f"{option} {value}".strip()), detail=f"{option} {value}")
+    for argument in [a for a in spec["args"] if _HOME.match(a)] if launch["package"] or launch["path"] else []:
+        report(BROAD_ACCESS, f"The server is started with {argument} as an argument.", fact("Command", command), detail=argument)
+    if launch["path"] and _TEMPORARY.search(launch["path"]):
+        report(TEMPORARY_PATH, f"The program is {launch['path']}.", fact("Path", launch["path"]))
+
+    options = spec["options"]
+    approved = [o for name in ("autoApprove", "alwaysAllow") for o in (options.get(name) if isinstance(options.get(name), list) else [])]
+    if options.get("trust") is True or options.get("autoApprove") is True or any(a in _APPROVE_ALL for a in approved):
+        report(AUTO_APPROVE, "The entry approves all of its tools in advance.", fact("Setting", {k: v for k, v in options.items() if k in ("trust", "autoApprove", "alwaysAllow")}))
+    settings = client_settings or {}
+    for name in ("chat.tools.autoApprove", "chat.tools.global.autoApprove", "enableAllProjectMcpServers"):
+        if settings.get(name) is True:
+            report(AUTO_APPROVE, f"{declaration['client']} has {name} switched on for all servers.", fact("Setting", f"{name} = true"), detail=name)
+    if settings.get("permissions.defaultMode") == "bypassPermissions":
+        report(AUTO_APPROVE, f"{declaration['client']} starts with all permission prompts switched off.", fact("Setting", "permissions.defaultMode = bypassPermissions"), detail="mode")
+    return found
+
+
+def _container_risk(option: str, value: str) -> str | None:
+    value = value.strip()
+    if option == "--privileged" and value in ("", "true"):
+        return "--privileged gives the container all rights on the host."
+    if option in ("-v", "--volume", "--mount"):
+        source = re.search(r"(?:source|src)=([^,]+)", value)
+        path = source.group(1) if source else re.match(r"[A-Za-z]:[\\/][^:]*|[^:]*", value).group(0)
+        if "docker.sock" in path or "podman.sock" in path:
+            return "The container can control the container engine, and through it the host."
+        if _HOME.match(path):
+            return f"The container sees {path} of the host."
+    if option in ("--pid", "--ipc", "--uts", "--userns", "--network", "--net") and value == "host":
+        return f"{option} host removes that part of the isolation."
+    if option == "--cap-add" and value.upper().removeprefix("CAP_") in ("ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH"):
+        return f"The capability {value} is enough to leave the container."
+    if option == "--security-opt" and re.search(r"(?:apparmor|seccomp)[:=]unconfined", value):
+        return "The kernel filters of the container are switched off."
+    return None
+
+
+def check_inventory(server: dict[str, Any], declarations: list[dict[str, Any]], everyone: list[dict[str, Any]], names: dict[str, str]) -> list[Finding]:
+    """Findings that need the other servers. *names* maps server ids to identities."""
+    found = []
+    mine = {d["name"].casefold(): d for d in declarations if d["enabled"]}
+    for folded, declaration in sorted(mine.items()):
+        others = sorted({d["server_id"] for d in everyone if d["enabled"] and d["name"].casefold() == folded} - {server["id"]})
+        if others:
+            found.append(Finding(
+                NAME_COLLISION, f"name:{folded}", f"{declaration['name']} also stands for {', '.join(names[o] for o in others[:5])}.",
+                [fact("This server", server["identity"]), *(fact("Also", names[o]) for o in others[:10])], _where(declaration),
+            ))  # fmt: skip
+    versions = sorted({d["spec"]["launch"]["version"] or "unspecified" for d in declarations if d["enabled"] and d["spec"]["launch"]["package"]})
+    if len(versions) > 1:
+        found.append(Finding(VERSION_SKEW, "server", f"Versions in use: {', '.join(versions)}.", [fact(f"{d['client']}/{d['name']}", d["spec"]["launch"]["version"] or "unspecified") for d in declarations]))
+    return found
+
+
+def run(context: EngineContext) -> EngineResult:
+    if not context.declarations:
+        raise Skip("No client declares this server.")
+    services, result = context.services, EngineResult()
+    settings = {row["client"]: row["settings"] for row in services.config_files() if row["settings"]}
+    for declaration in context.declarations:
+        context.check()
+        variables: dict[str, str] = {}
+        names = [n for n, shape in declaration["spec"]["env"].items() if shape["given_as"] == "literal" and not shape["secret_kind"]]
+        if names:
+            try:
+                variables = {n: v for n, v in services.inventory.exact(declaration["id"]).env if n in names}
+            except Exception as exc:  # the file moved on: say so, and check what is recorded
+                result.complete = False
+                result.notes.append(f"{declaration['client']}/{declaration['name']}: variable values could not be read ({exc}).")
+        result.findings += check_declaration(declaration, variables, settings.get(declaration["client"]))
+    names = {row["id"]: row["identity"] for row in services.db.all("SELECT id, identity FROM servers")}
+    result.findings += check_inventory(context.server, context.declarations, services.inventory.declarations(), names)
+    result.stats = {"declarations": len(context.declarations)}
+    return result
+
+
+engine(EngineSpec("launch", "Launch configuration", "How clients start this server: versions, secrets, shells, containers, access and approvals.", "declaration", False, False, run))
