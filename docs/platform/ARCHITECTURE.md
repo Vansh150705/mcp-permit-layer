@@ -220,4 +220,16 @@ Labels: **tested** (implemented, with automated tests), **partial**,
 | Module | Status | Notes |
 |---|---|---|
 | Enforcement verification (PermitCheck) | tested | unchanged; see `docs/STATUS.md` |
-| Everything else on this page | planned | updated as it lands |
+| Storage, redaction, vault, audit chain | tested | `db`, `redact`, `vault`, `keys`, `audit` |
+| Accounts, roles, API tokens | tested | no HTTP API uses them yet |
+| Authorisation scopes | tested | link handling is tested on POSIX only |
+| Jobs, findings, rule registry, assessments | tested | |
+| Discovery and inventory | tested | 17 clients; Codex, OpenCode, Zed, Cline, Roo Code and LM Studio locations are not checked against their documentation |
+| Launch configuration engine | tested | 18 rules, each with a vulnerable and a safe example or a scenario |
+| Source analysis (Python, JavaScript, TypeScript) | partial | the data-flow analysis is tested; no engine reports its results as findings yet |
+| Secrets and supply-chain engines | planned | |
+| MCP client, surface, protocol and identity engines | planned | |
+| Policy v1, runtime gateway, approvals | planned | |
+| Attack scenarios, AI assistance | planned | |
+| Monitoring, alerts, reports | planned | |
+| HTTP API, `permit-layer` command, interface | planned | |
