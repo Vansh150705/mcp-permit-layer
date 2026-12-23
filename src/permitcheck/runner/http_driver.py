@@ -34,6 +34,7 @@ from permitcheck.runner.supervisor import ProcessTree
 MAX_CAPTURE = 64 * 1024 * 1024  # answer bytes recorded per run, as for stdio
 MAX_LOG = 16 * 1024 * 1024
 MAX_SSE_LINE = 4 * 1024 * 1024
+NOTIFICATION_ACCEPT_S = 5.0  # how long the driver waits for a notification to be accepted before it sends more
 PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 # MCP-Protocol-Version on legacy requests exists from 2025-06-18 on; earlier revisions send none.
 LEGACY_VERSION_HEADER = ("2025-06-18", "2025-11-25")
@@ -94,6 +95,15 @@ def session_from(body: bytes, status: int, header: str | None) -> str | None:
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     return header if isinstance(message, dict) and message.get("method") == "initialize" else None
+
+
+def is_notification(body: bytes) -> bool:
+    """A JSON object with a method and no id: the target accepts it (202) without answering it."""
+    try:
+        message = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(message, dict) and "method" in message and "id" not in message
 
 
 def apply_overrides(headers: list[tuple[str, str]], overrides: list[list[str]]) -> list[tuple[str, str]]:
@@ -181,7 +191,10 @@ class HttpDriver(Pacing):
     """The stdio driver's pacing, with one POST per step instead of a write to stdin.
 
     Each POST runs in a thread of its own, so a frame with ``sync = "none"`` does
-    not wait for the answer to the one before it, as on stdio. The target's stdout
+    not wait for the answer to the one before it, as on stdio. Requests on separate
+    connections have no order between them, though, so a notification is different:
+    the driver waits until the target has accepted it, as a client that sends
+    ``notifications/initialized`` before its first call does. The target's stdout
     and stderr are logs (gut.stdout.log, gut.stderr.log).
     """
 
@@ -241,6 +254,8 @@ class HttpDriver(Pacing):
         post = threading.Thread(target=self._post, args=(step, body, headers), name=f"http-post-{step}", daemon=True)
         self._posts.append(post)
         post.start()
+        if is_notification(body):
+            post.join(min(self.timeout_s, NOTIFICATION_ACCEPT_S))
         return True
 
     def _post(self, step: int, body: bytes, headers: list[tuple[str, str]]) -> None:
