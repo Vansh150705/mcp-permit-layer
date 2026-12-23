@@ -15,7 +15,7 @@ from permitlayer_platform.db import Database
 from permitlayer_platform.errors import PlatformError, invalid, not_found
 from permitlayer_platform.redact import describe_value
 
-MAX_LENGTH = 16_384
+MAX_LENGTH = 65_536
 
 
 class Vault:

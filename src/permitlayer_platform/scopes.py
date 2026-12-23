@@ -3,7 +3,8 @@
 Nothing on this machine is read, launched or contacted without a scope that a
 person created. There are four kinds:
 
-    config    a client configuration file, or a directory holding them
+    config    a client configuration file, a directory holding them, or
+              ``@this-user``: the files the known clients read for this account
     source    a directory that scanners may read
     network   an origin (scheme, host, port) the platform may connect to
     launch    one exact command, by digest, that may be started
@@ -26,10 +27,12 @@ from typing import Any
 from permitlayer_platform import ids
 from permitlayer_platform.audit import AuditTrail
 from permitlayer_platform.auth import Principal
+from permitlayer_platform.clients import Places, known_files, known_trees
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, forbidden, invalid, not_found
 
 KINDS = ("config", "source", "network", "launch")
+THIS_USER = "@this-user"
 ISOLATION = ("container", "host")
 _OPTIONS: dict[str, dict[str, type]] = {
     "config": {},
@@ -51,7 +54,10 @@ class Scope:
 
 def normal_path(text: str) -> Path:
     """An absolute path with links and ``..`` resolved, so that comparing two of them means something."""
-    path = Path(os.path.expandvars(text)).expanduser()
+    text = os.path.expandvars(text.strip())
+    if text[:2].replace("\\", "/") == "//":  # looking at \\server\share makes Windows sign in to that server
+        raise invalid("Network paths are not supported. Copy the files to this machine first.")
+    path = Path(text).expanduser()
     if not path.is_absolute():
         raise invalid("Give an absolute path.")
     return path.resolve()
@@ -96,9 +102,10 @@ def address_class(address: str) -> str:
 
 
 class Scopes:
-    def __init__(self, db: Database, audit: AuditTrail) -> None:
+    def __init__(self, db: Database, audit: AuditTrail, places: Places | None = None) -> None:
         self.db = db
         self.audit = audit
+        self.places = places or Places.current()
 
     # -- management ------------------------------------------------------------------
 
@@ -109,7 +116,9 @@ class Scopes:
         for name, value in options.items():
             if name not in allowed or not isinstance(value, allowed[name]):
                 raise invalid(f"A {kind} scope does not take {name}={value!r}.")
-        if kind in ("config", "source"):
+        if kind == "config" and target == THIS_USER:
+            pass
+        elif kind in ("config", "source"):
             path = normal_path(target)
             if not path.exists():
                 raise invalid(f"{path} does not exist.")
@@ -165,7 +174,16 @@ class Scopes:
 
     def allows_path(self, kind: str, path: str | Path) -> bool:
         target = normal_path(str(path))
-        return any(target == Path(s.target) or Path(s.target) in target.parents for s in self.active(kind))
+        for scope in self.active(kind):
+            if scope.target == THIS_USER:
+                files = [known for _, known in known_files(self.places)]
+                if target in {normal_path(str(f)) for f in files} or any(
+                    target.name == name and normal_path(str(tree)) in target.parents for _, tree, name in known_trees(self.places)
+                ):
+                    return True
+            elif target == Path(scope.target) or Path(scope.target) in target.parents:
+                return True
+        return False
 
     def require_path(self, kind: str, path: str | Path) -> Path:
         target = normal_path(str(path))
