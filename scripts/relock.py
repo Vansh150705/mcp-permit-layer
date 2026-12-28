@@ -23,7 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PYTHON_VERSION = "3.12"
 EXCLUDE_NEWER = "2026-11-17T00:00:00Z"
 # extra -> lock file. One isolated environment per role (docs/ARCHITECTURE.md).
-LOCKS = {"canary": "canary.lock", "gateway": "gateway.lock", "dev": "dev.lock"}
+LOCKS = {"canary": "canary.lock", "gateway": "gateway.lock", "platform": "platform.lock", "dev": "dev.lock"}
 
 
 def compile_lock(extra: str, out: pathlib.Path) -> None:

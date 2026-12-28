@@ -27,11 +27,13 @@ dependencies = []
 # Exact transitive pins and hashes live in requirements/*.lock.
 canary = ["mcp==2.3.0", "mcp-types==2.3.0", "anyio==4.16.0"]
 gateway = ["mcp==2.3.0", "mcp-types==2.3.0", "anyio==4.16.0", "pydantic==2.14.3"]
+platform = ["cryptography==50.0.2"]
 dev = [
   "mcp==2.3.0",
   "mcp-types==2.3.0",
   "anyio==4.16.0",
   "pydantic==2.14.3",
+  "cryptography==50.0.2",
   "pytest==9.2.0",
   "hypothesis==6.170.15",
   "setuptools==84.2.1",

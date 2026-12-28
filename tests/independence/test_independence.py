@@ -92,6 +92,7 @@ def test_runtime_dependency_declarations_match_the_imports():
     extras = project["optional-dependencies"]
     assert {r.split("==")[0] for r in extras["canary"]} == {"mcp", "mcp-types", "anyio"}
     assert {r.split("==")[0] for r in extras["gateway"]} == {"mcp", "mcp-types", "anyio", "pydantic"}
+    assert {r.split("==")[0] for r in extras["platform"]} == {"cryptography"}
     assert all("==" in r for group in extras.values() for r in group), "every pin is exact"
 
 
