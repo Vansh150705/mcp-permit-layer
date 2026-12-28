@@ -38,6 +38,7 @@ permit-check runner ──stdin/stdout──▶ target under test ──stdin/st
 | `permitcheck_targets` | Demonstration stubs (honest / lying / dead / fabricate) and the HTTP null baseline (`http_bridge`) | stdlib, `permitcheck.jcs` | `permitlayer*` |
 | `permitlayer` | Reference gateway | stdlib, `mcp`, `mcp_types`, `anyio`, `pydantic` | `permitcheck*` |
 | `permitlayer_mutants` | Positive-control gateways (one control removed each) | `permitlayer` | `permitcheck*` |
+| `permitlayer_platform` | Management plane around the other packages, in development ([`platform/ARCHITECTURE.md`](platform/ARCHITECTURE.md)) | stdlib, `permitlayer`, `permitcheck`, `cryptography` | anything else; no other package may import it |
 
 These boundaries are enforced by `tests/independence/test_independence.py`
 (AC-11), which parses every source file's imports.
