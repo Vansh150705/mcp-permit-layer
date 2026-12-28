@@ -237,8 +237,44 @@ def test_weak_passwords_are_refused(core):
             core.accounts.create_user("ada", password, "admin", core.admin)
 
 
+def test_a_token_never_outlives_the_rights_of_its_owner(core):
+    core.accounts.create_user("ada", PASSWORD, "admin", core.admin)
+    bob = core.accounts.create_user("bob", PASSWORD, "operator", core.admin)
+    _, token = core.accounts.create_token("ci", "operator", bob)
+    core.accounts.update_user(bob.id, core.admin, role="viewer")
+    assert core.accounts.token(token).role == "viewer"
+    core.accounts.update_user(bob.id, core.admin, role="admin")
+    assert core.accounts.token(token).role == "operator", "never more than it was made with"
+    core.accounts.update_user(bob.id, core.admin, disabled=True)
+    assert core.accounts.token(token) is None
+    core.accounts.update_user(bob.id, core.admin, disabled=False)
+    assert core.accounts.token(token) is None, "coming back does not revive it"
+
+
+def test_a_new_password_ends_sessions_and_tokens(core):
+    bob = core.accounts.create_user("bob", PASSWORD, "operator", core.admin)
+    session, _ = core.accounts.login("bob", PASSWORD, "10.0.0.1")
+    _, token = core.accounts.create_token("ci", "viewer", bob)
+    core.accounts.update_user(bob.id, core.admin, password="another horse battery")
+    assert core.accounts.session(session) is None and core.accounts.token(token) is None
+    assert core.audit.page(action="user.update")[0]["detail"]["tokens_revoked"] == 1
+    assert core.accounts.tokens()[0]["revoked_at"]
+
+
+def test_a_token_of_the_system_belongs_to_nobody(core):
+    _, token = core.accounts.create_token("installer", "operator", auth.SYSTEM)
+    assert core.accounts.token(token).role == "operator" and core.accounts.tokens()[0]["owner_id"] is None
+
+
+def test_a_token_cannot_make_another_one(core):
+    ada = core.accounts.create_user("ada", PASSWORD, "admin", core.admin)
+    _, token = core.accounts.create_token("ci", "admin", ada)
+    with refused("token_kind"):
+        core.accounts.create_token("spare", "viewer", core.accounts.token(token))
+
+
 def test_tokens_are_scoped_expire_and_can_be_revoked(core):
-    analyst = Principal("u", "bob", "analyst")
+    analyst = core.accounts.create_user("bob", PASSWORD, "analyst", core.admin)
     with refused("forbidden"):
         core.accounts.create_token("ci", "admin", analyst)
     ident, token = core.accounts.create_token("ci", "analyst", analyst)

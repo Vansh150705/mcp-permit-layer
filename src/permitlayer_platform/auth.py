@@ -151,7 +151,12 @@ class Accounts:
             if changes:
                 self.db.update("users", {"id": ident}, changes)
                 self.db.execute("DELETE FROM sessions WHERE user_id = ?", (ident,))  # a change of rights or password signs them out
-                self.audit.record(actor.name, "user.update", user["username"], changed=sorted(changes), role=role, disabled=disabled)
+                revoked = 0
+                if changes.get("disabled") or password is not None:  # a lower role needs no more than ``token`` does with it
+                    revoked = self.db.execute("UPDATE api_tokens SET revoked_at = ? WHERE owner_id = ? AND revoked_at IS NULL", (ids.now(), ident))
+                self.audit.record(
+                    actor.name, "user.update", user["username"], changed=sorted(changes), role=role, disabled=disabled, tokens_revoked=revoked
+                )
 
     def users(self) -> list[dict[str, Any]]:
         rows = self.db.all("SELECT id, username, role, disabled, created_at, last_login_at FROM users ORDER BY username")
@@ -211,7 +216,13 @@ class Accounts:
     # -- API tokens ------------------------------------------------------------------
 
     def create_token(self, name: str, role: str, actor: Principal, *, days: int | None = 90) -> tuple[str, str]:
-        """A bearer token for automation. The token itself is returned once and never stored."""
+        """A bearer token for automation. The token itself is returned once and never stored.
+
+        It belongs to the person who creates it and ends with their account.
+        One made by the system principal belongs to nobody.
+        """
+        if actor.kind == "token":  # it would outlive the one it was made with
+            raise forbidden("A token cannot create another one. Sign in to do that.", code="token_kind")
         if role not in ROLES:
             raise invalid(f"Unknown role {role!r}.")
         if not name.strip() or len(name) > 100:
@@ -222,20 +233,30 @@ class Accounts:
         with self.db.tx():
             self.db.insert(
                 "api_tokens",
-                {"id": ident, "name": name.strip(), "digest": _digest(token), "role": role, "created_by": actor.name,
-                 "created_at": ids.now(), "expires_at": ids.after(days * 86400) if days else None},
+                {"id": ident, "name": name.strip(), "digest": _digest(token), "role": role, "owner_id": actor.id if actor.kind == "user" else None,
+                 "created_by": actor.name, "created_at": ids.now(), "expires_at": ids.after(days * 86400) if days else None},
             )  # fmt: skip
             self.audit.record(actor.name, "token.create", name.strip(), role=role, days=days)
         return ident, token
 
     def token(self, token: str) -> Principal | None:
-        row = self.db.one("SELECT * FROM api_tokens WHERE digest = ? AND revoked_at IS NULL", (_digest(token),))
+        """Who a token stands for: never more than its owner may do now."""
+        row = self.db.one(
+            "SELECT t.id, t.name, t.role, t.owner_id, t.expires_at, t.last_used_at, u.role AS owner_role, u.disabled "
+            "FROM api_tokens t LEFT JOIN users u ON u.id = t.owner_id WHERE t.digest = ? AND t.revoked_at IS NULL",
+            (_digest(token),),
+        )
         moment = ids.now()
         if row is None or (row["expires_at"] and row["expires_at"] < moment):
             return None
+        role = row["role"]
+        if row["owner_id"] is not None:
+            if row["owner_role"] is None or row["disabled"]:
+                return None
+            role = min(role, row["owner_role"], key=ROLES.index)
         if not row["last_used_at"] or row["last_used_at"] < ids.after(-60):
             self.db.update("api_tokens", {"id": row["id"]}, {"last_used_at": moment})
-        return Principal(row["id"], f"token:{row['name']}", row["role"], "token")
+        return Principal(row["id"], f"token:{row['name']}", role, "token")
 
     def revoke_token(self, ident: str, actor: Principal) -> None:
         with self.db.tx():
@@ -247,5 +268,5 @@ class Accounts:
 
     def tokens(self) -> list[dict[str, Any]]:
         return self.db.all(
-            "SELECT id, name, role, created_by, created_at, expires_at, last_used_at, revoked_at FROM api_tokens ORDER BY created_at DESC"
+            "SELECT id, name, role, owner_id, created_by, created_at, expires_at, last_used_at, revoked_at FROM api_tokens ORDER BY created_at DESC"
         )

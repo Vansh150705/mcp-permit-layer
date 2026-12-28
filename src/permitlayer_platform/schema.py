@@ -16,6 +16,7 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE TABLE api_tokens (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
+        owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
         created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT, last_used_at TEXT, revoked_at TEXT
     );
     CREATE TABLE login_failures (key TEXT NOT NULL, at TEXT NOT NULL);
