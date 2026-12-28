@@ -27,8 +27,9 @@ class Services:
     def __init__(self, settings: Settings, places: Places | None = None) -> None:
         settings.prepare()
         self.settings = settings
-        self.db = Database(settings.database)
-        self.audit = AuditTrail(self.db, keys.load_key(settings.home, "audit"))
+        audit_key = keys.load_key(settings.home, "audit")
+        self.db = Database(settings.database, lambda db: AuditTrail(db, audit_key).start())
+        self.audit = AuditTrail(self.db, audit_key)
         self._digest_key = keys.load_key(settings.home, "digest")
         self.vault = Vault(self.db, keys.load_key(settings.home, "vault"))
         self.accounts = Accounts(self.db, self.audit)

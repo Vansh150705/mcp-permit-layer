@@ -14,7 +14,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from permitlayer_platform import ids
 from permitlayer_platform.errors import PlatformError
@@ -34,12 +34,13 @@ def loads(text: str | None) -> Any:
 
 
 class Database:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, created: Callable[["Database"], None] | None = None) -> None:
+        """Open the database, or create it. *created* then runs in the same transaction, so what it writes is there from the start."""
         self.path = str(path)
         self._local = threading.local()
         self._all: list[sqlite3.Connection] = []
         self._lock = threading.Lock()
-        self._migrate()
+        self._migrate(created)
 
     # -- connections -----------------------------------------------------------------
 
@@ -67,10 +68,8 @@ class Database:
             self._all.clear()
         self._local = threading.local()
 
-    def _migrate(self) -> None:
-        connection = self._connect()
-        connection.execute("BEGIN IMMEDIATE")
-        try:
+    def _migrate(self, created: Callable[["Database"], None] | None) -> None:
+        with self.tx() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version > len(MIGRATIONS):
                 raise PlatformError(
@@ -83,10 +82,8 @@ class Database:
                     if statement.strip():
                         connection.execute(statement)
                 connection.execute(f"PRAGMA user_version={number + 1}")
-            connection.execute("COMMIT")
-        except BaseException:
-            connection.execute("ROLLBACK")
-            raise
+            if version == 0 and created:
+                created(self)
 
     # -- statements ------------------------------------------------------------------
 

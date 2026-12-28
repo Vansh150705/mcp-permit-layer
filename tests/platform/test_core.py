@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from permitlayer_platform import audit as auditing
 from permitlayer_platform import auth, ids, keys, scopes
 from permitlayer_platform.auth import Principal
 from permitlayer_platform.config import Settings, default_home
@@ -78,10 +79,10 @@ def test_the_chain_accepts_its_own_rows_and_redacts_detail(core):
     assert core.audit.verify()["ok"]
     for n in range(4):
         core.audit.record("ada", "test.step", f"t{n}", password="hunter2222", n=n)
-    assert core.audit.verify() == {"ok": True, "rows": 4, "at": 4, "problem": None}
+    assert core.audit.verify() == {"ok": True, "rows": 5, "at": 5, "problem": None}
     (row,) = core.audit.page(limit=1)
     assert row["detail"] == {"n": 3, "password": "[redacted value, 10 chars]"}
-    assert [r["target"] for r in core.audit.page(before=3)] == ["t1", "t0"]
+    assert [(r["action"], r["target"]) for r in core.audit.page(before=4)] == [("test.step", "t1"), ("test.step", "t0"), ("audit.start", "")]
 
 
 @pytest.mark.parametrize(
@@ -89,9 +90,13 @@ def test_the_chain_accepts_its_own_rows_and_redacts_detail(core):
     [
         "UPDATE audit SET actor = 'mallory' WHERE seq = 2",
         "DELETE FROM audit WHERE seq = 2",
-        "DELETE FROM audit WHERE seq = 4",  # the end is cut off
+        "DELETE FROM audit WHERE seq = 5",  # the end is cut off
         "DELETE FROM audit",
         "UPDATE audit SET at = '2020-01-01T00:00:00.000Z' WHERE seq = 4",
+        "UPDATE audit SET mac = 'é' WHERE seq = 2",  # nothing of the right type or form
+        "UPDATE audit SET actor = x'00ff' WHERE seq = 2",
+        "UPDATE settings SET value = '[]' WHERE key = 'chain.audit'",
+        "UPDATE settings SET value = 'no json' WHERE key = 'chain.audit'",
     ],
 )
 def test_any_change_to_the_trail_is_noticed(core, tamper):
@@ -101,13 +106,55 @@ def test_any_change_to_the_trail_is_noticed(core, tamper):
     assert not core.audit.verify()["ok"]
 
 
+@pytest.mark.parametrize("cut", ["seq > 2", "seq = 5", "seq > 1"])
+def test_a_cut_trail_stays_broken_when_work_goes_on(core, cut):
+    for n in range(4):
+        core.audit.record("ada", "test.step", f"t{n}")
+    core.db.execute(f"DELETE FROM audit WHERE {cut}")
+    core.audit.record("ada", "test.step", "later")
+    assert not core.audit.verify()["ok"]
+
+
+@pytest.mark.parametrize("later", [0, 3])
+def test_deleting_the_whole_trail_is_noticed(core, later):
+    for n in range(4):
+        core.audit.record("ada", "test.step", f"t{n}")
+    core.db.execute("DELETE FROM audit")
+    core.db.execute("DELETE FROM settings WHERE key = 'chain.audit'")
+    core.db.execute("DELETE FROM sqlite_sequence")
+    for n in range(later):  # work goes on, in a chain that is sound in itself
+        core.audit.record("ada", "test.step", f"u{n}")
+    assert not core.audit.verify()["ok"]
+
+
 def test_concurrent_writers_keep_one_chain(core):
     threads = [threading.Thread(target=lambda: [core.audit.record("t", "x") for _ in range(15)]) for _ in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert core.audit.verify() == {"ok": True, "rows": 60, "at": 60, "problem": None}
+    assert core.audit.verify() == {"ok": True, "rows": 61, "at": 61, "problem": None}
+
+
+def test_the_trail_starts_with_the_database_and_only_then(tmp_path):
+    path, start = tmp_path / "x.db", lambda db: auditing.AuditTrail(db, b"k" * 32).start()
+    first = Database(path, start)
+    assert auditing.AuditTrail(first, b"k" * 32).verify() == {"ok": True, "rows": 1, "at": 1, "problem": None}
+    first.execute("DELETE FROM audit")
+    first.close()
+    again = Database(path, start)
+    assert auditing.AuditTrail(again, b"k" * 32).verify()["problem"] == "every row was removed"
+    again.close()
+
+    def fail(db):
+        start(db)
+        raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        Database(tmp_path / "y.db", fail)
+    second = Database(tmp_path / "y.db", start)  # nothing of the failed attempt is left
+    assert auditing.AuditTrail(second, b"k" * 32).verify()["ok"]
+    second.close()
 
 
 # -- keys and vault ------------------------------------------------------------------------------

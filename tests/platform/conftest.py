@@ -17,11 +17,12 @@ from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
 ADMIN = Principal("usr_admin", "ada", "admin")
+AUDIT_KEY = b"k" * 32
 
 
 @pytest.fixture
 def db(tmp_path):
-    database = Database(tmp_path / "platform.db")
+    database = Database(tmp_path / "platform.db", lambda new: AuditTrail(new, AUDIT_KEY).start())
     yield database
     database.close()
 
@@ -36,7 +37,7 @@ def places(tmp_path):
 
 @pytest.fixture
 def core(db, places):
-    audit = AuditTrail(db, b"k" * 32)
+    audit = AuditTrail(db, AUDIT_KEY)
     scopes, vault = Scopes(db, audit, places), Vault(db, b"v" * 32)
     return SimpleNamespace(
         db=db, audit=audit, accounts=Accounts(db, audit), scopes=scopes, jobs=Jobs(db), findings=Findings(db), vault=vault,
