@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 MAX_DEPTH = 100
+_BRACKETS = re.compile(r'"(?:[^"\\]+|\\.)*"|[\[{\]}]', re.DOTALL)
 
 
 def strip(text: str) -> str:
@@ -45,22 +47,24 @@ def strip(text: str) -> str:
     return "".join(out)
 
 
+def _no_number(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
 def loads(text: str) -> Any:
     """Parse *text*. Raises ValueError with a position for anything malformed or absurdly nested."""
     text = text.removeprefix("\ufeff")
-    depth = peak = 0
     try:
-        value = json.loads(text)
-    except json.JSONDecodeError:
-        value = json.loads(strip(text))
+        try:
+            value = json.loads(text, parse_constant=_no_number)
+        except json.JSONDecodeError:
+            text = strip(text)
+            value = json.loads(text, parse_constant=_no_number)
     except RecursionError as exc:
         raise ValueError("nested too deeply") from exc
-    for char in text:
-        if char in "[{":
-            depth += 1
-            peak = max(peak, depth)
-        elif char in "]}":
-            depth -= 1
-    if peak > MAX_DEPTH:
-        raise ValueError("nested too deeply")
+    depth = 0
+    for match in _BRACKETS.finditer(text):  # texts are passed over whole, so that brackets in them do not count
+        depth += {"[": 1, "{": 1, "]": -1, "}": -1}.get(match[0], 0)
+        if depth > MAX_DEPTH:
+            raise ValueError("nested too deeply")
     return value

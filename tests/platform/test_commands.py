@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -114,7 +116,9 @@ def test_jsonc():
     text = '\ufeff{ // a comment\n "url": "http://x//y", /* "b": 1, */ "list": [1, 2, ], "s": "a, ]", }'
     assert jsonc.loads(text) == {"url": "http://x//y", "list": [1, 2], "s": "a, ]"}
     assert jsonc.loads('{"a": "\\"// not a comment"}') == {"a": '"// not a comment'}
-    for bad in ("{", "[1,,2]", '{"a" 1}', "[" * 5000 + "]" * 5000, "[" * 200 + "]" * 200):
+    assert jsonc.loads(json.dumps({"history": "[" * 500, "a": {"b": "]" * 500}}))["history"] == "[" * 500, "brackets in a text are no nesting"
+    deep = "[" * 100_000
+    for bad in ("{", "[1,,2]", '{"a" 1}', "[" * 5000 + "]" * 5000, "[" * 200 + "]" * 200, deep, "// note\n" + deep, '{"a": NaN}', "[Infinity]", "/* x */ [-Infinity]"):
         with pytest.raises(ValueError):
             jsonc.loads(bad)
 
@@ -122,7 +126,5 @@ def test_jsonc():
 @settings(max_examples=200, deadline=None)
 @given(st.recursive(st.none() | st.booleans() | st.integers() | st.text(max_size=8), lambda c: st.lists(c, max_size=3) | st.dictionaries(st.text(max_size=5), c, max_size=3), max_leaves=12))
 def test_jsonc_accepts_all_json(value):
-    import json
-
     assert jsonc.loads(json.dumps(value)) == value
     assert json.loads(jsonc.strip(json.dumps(value))) == value
