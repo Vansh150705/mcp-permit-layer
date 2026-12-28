@@ -37,7 +37,8 @@ permitlayer   permitcheck          enforcement          verification
   assistance imports the AI package. Engines, policy and gateway cannot reach a
   model.
 
-`tests/independence` checks these rules from the source.
+`tests/independence` checks the imports from the source. The last rule gets
+its check together with the AI package, which does not exist yet.
 
 ## Processes
 
@@ -66,11 +67,11 @@ become a command, a path, a query or an instruction to the platform.
 
 | Boundary | Rule |
 |---|---|
-| Reading local files | Only inside a `config` or `source` scope that a person created. The list of files is shown before the first read |
-| Launching a server | Refused by default. Needs a `launch` scope bound to the digest of the exact command, arguments and variable names; a changed command needs a new one. A container is used when a runtime exists; running on the host has to be chosen explicitly |
+| Reading local files | Only inside a `config` or `source` scope that a person created. The `config` scope `@this-user` covers the known client configuration files of the account that runs the platform, and nothing else. The list of files is shown before the first read |
+| Launching a server | Refused by default. Needs a `launch` scope bound to a keyed digest of the exact entry: transport, command, arguments, directory, URL, variables and headers. Credentials and references count by name only, so rotating one needs no new scope; every other value counts in full, because a variable such as `NODE_OPTIONS` can change what runs. A changed entry needs a new scope. A container is used when a runtime exists; running on the host has to be chosen explicitly |
 | Contacting an endpoint | Needs a `network` scope for that origin. Addresses are resolved once, checked, and connected to by address; link-local and metadata ranges are always refused, private ranges need the scope to say so; redirects are not followed |
 | Active tests (anything beyond listing) | Need the scope's `active` flag. Tools are never called unless named in the assessment |
-| Secrets in configurations | Values are never stored. The platform keeps the variable name, how the value is given and what kind of secret it looks like. A value needed to connect is read again from its file, in memory |
+| Secrets in configurations | Values found in a client's file are never stored. The platform keeps the variable name, how the value is given and what kind of secret it looks like. A value needed to connect is read again from the file, in memory, and refused if the entry has changed. An entry added by hand or imported has no file to go back to, so its exact form is sealed in the vault |
 | Secrets the platform must keep | AES-256-GCM in the vault table; the key is outside the database, wrapped with DPAPI on Windows and mode 0600 elsewhere |
 | Everything written to logs, events, evidence and reports | Passes the redactor first |
 | The API | Loopback by default. Session cookie (HttpOnly, SameSite=Strict) and a CSRF header, or a bearer token; `Host` and `Origin` are checked against DNS rebinding; every route declares the permission it needs |
@@ -196,8 +197,10 @@ in the build.
 
 ## Dependencies
 
-The platform adds **no new Python package to the lock**: Starlette, uvicorn,
-cryptography and jsonschema are already there as dependencies of the MCP SDK.
+The `platform` extra lists what the code imports today, which is
+`cryptography`. The platform adds **no new Python package to `dev.lock`**:
+cryptography, Starlette, uvicorn and jsonschema are already there as
+dependencies of the MCP SDK.
 The interface needs React at run time and Vite and TypeScript to build.
 
 ## Roadmap
@@ -209,8 +212,8 @@ the runtime gateway; attack scenarios; monitoring, reports and the interface.
 
 Later, because they need users or infrastructure to be worth their cost: single
 sign-on, PostgreSQL, distributed gateways with central policy push, container
-images, a policy language bridge (Cedar, OPA), a TypeScript data-flow engine,
-SIEM connectors beyond a webhook.
+images, a policy language bridge (Cedar, OPA), SIEM connectors beyond a
+webhook.
 
 ## Status
 
@@ -224,7 +227,7 @@ Labels: **tested** (implemented, with automated tests), **partial**,
 | Accounts, roles, API tokens | tested | no HTTP API uses them yet |
 | Authorisation scopes | tested | link handling is tested on POSIX only |
 | Jobs, findings, rule registry, assessments | tested | |
-| Discovery and inventory | tested | 17 clients; Codex, OpenCode, Zed, Cline, Roo Code and LM Studio locations are not checked against their documentation |
+| Discovery and inventory | tested | 16 clients and a generic format; Codex, OpenCode, Zed, Cline, Roo Code and LM Studio locations are not checked against their documentation |
 | Launch configuration engine | tested | 18 rules, each with a vulnerable and a safe example or a scenario |
 | Source analysis (Python, JavaScript, TypeScript) | partial | the data-flow analysis is tested; no engine reports its results as findings yet |
 | Secrets and supply-chain engines | planned | |
