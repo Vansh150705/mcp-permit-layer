@@ -17,7 +17,7 @@ from typing import Any, Callable
 from permitlayer_platform import ids
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, conflict, not_found
-from permitlayer_platform.redact import redact
+from permitlayer_platform.redact import redact, redact_obj
 
 log = logging.getLogger("permitlayer.jobs")
 FINAL = ("succeeded", "failed", "cancelled", "interrupted")
@@ -99,7 +99,7 @@ class Jobs:
                     raise conflict("The same job is already queued or running.", code="already_running", job=active)
             self.db.insert(
                 "jobs",
-                {"id": ident, "kind": kind, "state": "queued", "title": title[:200], "payload": dumps(payload), "subject": subject,
+                {"id": ident, "kind": kind, "state": "queued", "title": redact(title)[:200], "payload": dumps(payload), "subject": subject,
                  "created_by": actor, "created_at": ids.now()},
             )  # fmt: skip
         with self._wake:
@@ -204,7 +204,7 @@ class Jobs:
         try:
             context.check()
             result = self.handlers[row["kind"]](context)
-            changes = {"state": "succeeded", "progress": 1.0, "message": "Done", "result": dumps(result or {})}
+            changes = {"state": "succeeded", "progress": 1.0, "message": "Done", "result": dumps(redact_obj(result or {}))}
         except JobCancelled:
             state = "interrupted" if self._stop.is_set() else "cancelled"
             changes = {"state": state, "message": "Stopped with the server" if state == "interrupted" else "Cancelled"}

@@ -7,11 +7,14 @@ import time
 
 import pytest
 
-from permitlayer_platform import ids
+from permitlayer_platform import assessments, ids
+from permitlayer_platform.config import Settings
+from permitlayer_platform.engines import EngineResult, EngineSpec
 from permitlayer_platform.errors import PlatformError
 from permitlayer_platform.findings import Finding, fact, visible
 from permitlayer_platform.jobs import Jobs
 from permitlayer_platform.rules import RULES, rule
+from permitlayer_platform.services import Services
 
 RULE = "t/sample"
 if RULE not in RULES:
@@ -37,12 +40,12 @@ def test_a_job_reports_progress_and_its_result(core):
         return {"n": job.payload["n"] + 1}
 
     core.jobs.register("add", handler)
-    ident = core.jobs.enqueue("add", "Add", {"n": 1}, "ada")
+    ident = core.jobs.enqueue("add", "Add " + "x " * 90 + "ghp_" + "a1B2" * 9, {"n": 1}, "ada")
     assert core.jobs.get(ident)["state"] == "queued"
     assert core.jobs.drain() == ["succeeded"]
     job = core.jobs.get(ident)
     assert (job["result"], job["progress"], job["error"]) == ({"n": 2}, 1.0, None)
-    assert "Abcd1234" not in job["log"][0]["message"]
+    assert "Abcd1234" not in job["log"][0]["message"] and "ghp_" not in job["title"]
 
 
 def test_failures_are_recorded_and_internal_ones_stay_vague(core):
@@ -176,6 +179,35 @@ def test_evidence_is_redacted_and_shows_what_is_invisible(core):
     assert token not in str(item)
     assert item["evidence"][0]["value"].endswith(" a\\u{200b}b\\u{202e}")
     assert visible("plain\ttext\n") == "plain\ttext\n"
+
+
+def test_every_text_of_a_finding_is_redacted_and_can_be_stored(core):
+    srv, token = server(core), "ghp_" + "a1B2" * 9
+    odd = Finding(RULE, f"file:{token}\udcff\u202e", f"\ud800 {token}", [fact(f"l {token}", "\ud800")], {"path": f"/srv/{token}/\udcff\u200b"}, key="\udcff")
+    assert core.findings.sync(srv, "t", None, [odd])["new"] == 1 and core.findings.sync(srv, "t", None, [odd])["unchanged"] == 1
+    (row,) = core.findings.search()["items"]
+    item = core.findings.get(row["id"])
+    assert token not in str(item) and "\\u{dcff}\\u{202e}" in item["subject"] and "\\u{200b}" in item["location"]["path"]
+    core.findings.update(row["id"], "ada", state="accepted", reason=f"known, see {token}")
+    assert token not in str(core.findings.get(row["id"]))
+
+
+def test_what_an_engine_returns_is_redacted_before_it_is_cut(tmp_path, places, monkeypatch):
+    token = "ghp_" + "a1B2" * 9
+    monkeypatch.setattr(assessments, "MAX_ARTIFACT", 100)
+    services = Services(Settings(tmp_path / "data"), places)
+    try:
+        srv = server(services)
+        result = EngineResult(stats={"seen": token}, artifacts=[("cut", "text/plain", "x " * 45 + token), ("odd", "text/plain", "\ud800")], notes=[token])
+        monkeypatch.setitem(services.assessments.engines, "fake", EngineSpec("fake", "Fake", "", "none", False, False, lambda context: result))
+        made = services.assessments.create(srv, "ada", only=["fake"])
+        assert services.jobs.drain() == ["succeeded"]
+        stored = [services.assessments.artifact(a["id"])["body"] for a in services.assessments.get(made["assessment"])["artifacts"]]
+        assert len(stored) == 2 and all(len(body) <= 100 for body in stored)
+        dump = "\n".join(str(tuple(row.values())) for t in ("artifacts", "engine_runs", "jobs", "job_log", "audit") for row in services.db.all(f"SELECT * FROM {t}"))
+        assert "ghp_" not in dump, "half a credential is one too many"
+    finally:
+        services.close()
 
 
 def test_search_orders_by_severity_then_confidence_and_filters(core):

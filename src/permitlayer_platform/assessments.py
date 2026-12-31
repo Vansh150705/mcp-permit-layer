@@ -14,8 +14,9 @@ from permitlayer_platform import engines, ids
 from permitlayer_platform.db import dumps, loads
 from permitlayer_platform.errors import PlatformError, invalid, not_found
 from permitlayer_platform.jobs import JobCancelled, JobContext
-from permitlayer_platform.redact import redact
+from permitlayer_platform.redact import redact, redact_obj
 from permitlayer_platform.rules import SEVERITIES
+from permitlayer_platform.scopes import normal_path
 
 if TYPE_CHECKING:
     from permitlayer_platform.services import Services
@@ -116,8 +117,8 @@ class Assessments:
             for title, media_type, body in result.artifacts:
                 self.db.insert(
                     "artifacts",
-                    {"id": ids.new_id("art"), "assessment_id": ident, "engine": name, "name": title, "media_type": media_type,
-                     "body": redact(body[:MAX_ARTIFACT]), "created_at": ids.now()},
+                    {"id": ids.new_id("art"), "assessment_id": ident, "engine": name, "name": redact(title), "media_type": media_type,
+                     "body": redact(body)[:MAX_ARTIFACT], "created_at": ids.now()},
                 )  # fmt: skip
             job.log(f"{spec.title}: {len(result.findings)} findings, {counts['new']} new.")
         except engines.Skip as exc:
@@ -135,7 +136,7 @@ class Assessments:
             reason = f"Internal error: {type(exc).__name__}"
             job.log(f"{spec.title} failed: {type(exc).__name__}: {exc}", "error")
             self.services.log_exception(f"engine {name}")
-        self.db.update("engine_runs", where, {"state": state, "reason": redact(reason)[:2000], "stats": dumps(stats), "finished_at": ids.now()})
+        self.db.update("engine_runs", where, {"state": state, "reason": redact(reason)[:2000], "stats": dumps(redact_obj(stats)), "finished_at": ids.now()})
         return state
 
     def _finish(self, ident: str, state: str, states: dict[str, str], totals: dict[str, int]) -> dict[str, Any]:
@@ -153,7 +154,7 @@ class Assessments:
         """The directory with the server's code: the one asked for, or the one its command names, inside a source scope."""
         scopes = self.services.scopes
         if options.get("source"):
-            return scopes.require_path("source", options["source"])
+            return scopes.require_path("source", normal_path(options["source"]))
         server = self.services.inventory.require(server_id)
         if not server["source_path"]:
             return None

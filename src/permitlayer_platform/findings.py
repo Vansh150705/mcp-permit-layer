@@ -32,7 +32,7 @@ class Finding:
     confidence: str | None = None
 
     def fingerprint(self, server_id: str | None) -> str:
-        return hashlib.sha256(dumps([server_id, self.rule, self.subject, self.key]).encode("utf-8")).hexdigest()[:32]
+        return hashlib.sha256(dumps([server_id, self.rule, self.subject, self.key]).encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
 def fact(label: str, value: Any) -> dict[str, Any]:
@@ -53,13 +53,13 @@ def exchange(label: str, sent: str, received: str, note: str = "") -> dict[str, 
 
 
 def visible(text: str) -> str:
-    """Invisible and direction-changing characters as escapes, so evidence shows what a reader would miss."""
+    """Invisible and direction-changing characters, and halves of characters, as escapes, so evidence shows what a reader would miss."""
     out = []
     for char in text:
         point = ord(char)
         hidden = (
             (point < 0x20 and char not in "\n\t") or 0x7F <= point <= 0x9F or point in (0xAD, 0x61C, 0x180E, 0xFEFF)
-            or 0x200B <= point <= 0x200F or 0x202A <= point <= 0x202E or 0x2060 <= point <= 0x206F or 0xE0000 <= point <= 0xE007F
+            or 0x200B <= point <= 0x200F or 0x202A <= point <= 0x202E or 0x2060 <= point <= 0x206F or 0xD800 <= point <= 0xDFFF or 0xE0000 <= point <= 0xE007F
         )  # fmt: skip
         out.append(f"\\u{{{point:x}}}" if hidden else char)
     return "".join(out)
@@ -116,7 +116,7 @@ class Findings:
                     raise ValueError(f"{item.rule}: bad severity or confidence")
                 content = {
                     "title": rule.title, "kind": rule.kind, "confidence": confidence, "message": redact(visible(item.message))[:2000],
-                    "evidence": dumps(clean_evidence(item.evidence)), "location": dumps(redact_obj(item.location)),
+                    "evidence": dumps(clean_evidence(item.evidence)), "location": dumps(clean_evidence(item.location)),
                     "last_seen_at": moment, "assessment_id": assessment_id,
                 }  # fmt: skip
                 row = self.db.one("SELECT id, state, seen, expires_at FROM findings WHERE fingerprint = ?", (print_,))
@@ -125,7 +125,7 @@ class Findings:
                     self.db.insert(
                         "findings",
                         {"id": ident, "fingerprint": print_, "rule": item.rule, "engine": engine, "server_id": server_id,
-                         "subject": item.subject[:500], "severity": severity, "state": "open", "first_seen_at": moment, **content},
+                         "subject": redact(visible(item.subject))[:500], "severity": severity, "state": "open", "first_seen_at": moment, **content},
                     )  # fmt: skip
                     self._event(ident, engine, "found", assessment=assessment_id)
                     counts["new"] += 1
@@ -156,6 +156,7 @@ class Findings:
         self, ident: str, actor: str, *, state: str | None = None, reason: str = "", severity: str | None = None,
         assignee: str | None = None, due_at: str | None = None, expires_at: str | None = None,
     ) -> None:  # fmt: skip
+        reason = redact(reason.strip())[:1000]
         with self.db.tx():
             row = self.db.one("SELECT * FROM findings WHERE id = ?", (ident,))
             if row is None:
@@ -164,10 +165,10 @@ class Findings:
             if state is not None and state != row["state"]:
                 if state not in STATES:
                     raise invalid(f"Unknown state {state!r}.")
-                if state in ("accepted", "disputed") and len(reason.strip()) < 5:
+                if state in ("accepted", "disputed") and len(reason) < 5:
                     raise invalid("Say why, so the next person can check it.", code="reason_required")
                 changes |= {
-                    "state": state, "state_reason": reason.strip()[:1000], "fixed_at": ids.now() if state == "fixed" else None,
+                    "state": state, "state_reason": reason, "fixed_at": ids.now() if state == "fixed" else None,
                     "expires_at": self._time(expires_at) if state == "accepted" else None,
                 }  # fmt: skip
             if severity is not None and severity != row["severity"]:
@@ -180,7 +181,7 @@ class Findings:
                 changes["due_at"] = self._time(due_at) if due_at else None
             if changes:
                 self.db.update("findings", {"id": ident}, changes)
-                self._event(ident, actor, "changed", reason=reason.strip()[:1000], **{k: [row[k], v] for k, v in changes.items() if k != "state_reason"})
+                self._event(ident, actor, "changed", reason=reason, **{k: [row[k], v] for k, v in changes.items() if k != "state_reason"})
 
     @staticmethod
     def _time(text: str | None) -> str | None:
@@ -196,7 +197,7 @@ class Findings:
             raise invalid("The comment is empty.")
         if self.db.value("SELECT 1 FROM findings WHERE id = ?", (ident,)) is None:
             raise not_found("finding", ident)
-        self._event(ident, actor, "comment", text=text.strip()[:4000])
+        self._event(ident, actor, "comment", text=redact(text.strip())[:4000])
 
     # -- reading ---------------------------------------------------------------------
 
