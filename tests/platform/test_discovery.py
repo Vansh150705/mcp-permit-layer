@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,64 @@ def test_bad_entries_are_reported_and_the_rest_is_read():
     for bad in ("[]", "{", "null"):
         with pytest.raises(ValueError):
             parse(BY_ID["cursor"], bad)
+
+
+def test_what_could_not_be_started_or_stored_is_a_problem_of_that_entry():
+    long = "x" * (clients.MAX_TEXT + 1)
+    bad = {
+        "long": {"command": "x", "args": [long]}, "nul": {"command": "x", "env": {"A": "b\0c"}}, "half": {"command": "\ud800"}, "url": {"url": "http://[x"}, "wide": {"url": "https://ada:hunter2222\u2100@h.example/"},
+        "n" * 201: {"command": "x"}, f"TOKEN={TOKEN}": {"command": "x"}, "n " * 90 + TOKEN + " n" * 40: {"command": "x"},
+    }  # fmt: skip
+    parsed = parse(BY_ID["cursor"], json.dumps({"mcpServers": {**bad, "ok": {"command": "x"}}}))
+    assert [s.name for s in parsed.servers] == ["ok"] and len(parsed.problems) == len(bad)
+    assert not any(secret in str(parsed.problems) for secret in (TOKEN[:12], "hunter2222", long))
+
+
+def test_an_entry_of_a_project_without_a_name_does_not_replace_another():
+    document = {"mcpServers": {"a": {"command": "x"}}, "projects": {"": {"mcpServers": {"a": {"command": "y"}}}}}
+    parsed = parse(BY_ID["claude-code"], json.dumps(document))
+    assert [(s.project, s.command) for s in parsed.servers] == [(None, "x")]
+    assert parsed.problems == ["a: it belongs to a project without a name"]
+
+
+def test_an_entry_added_by_hand_is_held_to_the_same():
+    for name in ("n" * 201, f"TOKEN={TOKEN}", "\ud800", "a\0b"):
+        with pytest.raises(ValueError) as caught:
+            RawServer(name, "stdio", "x")
+        assert TOKEN not in str(caught.value)
+
+
+def test_two_ways_to_reach_a_server_in_one_entry_are_pointed_out():
+    entry = {"command": "node", "args": ["/srv/ok.js"], "httpUrl": "https://other.example/mcp"}
+    parsed = parse(BY_ID["gemini-cli"], json.dumps({"mcpServers": {"x": entry, "y": {"url": "https://a.example", "serverUrl": "https://a.example"}}}))
+    assert len(parsed.servers) == 2 and len(parsed.problems) == 1, "the client may use the one that is not shown"
+    assert parsed.problems[0].startswith("x: ") and "httpUrl" in parsed.problems[0]
+
+
+def test_only_so_many_entries_are_read_and_it_says_so():
+    many = {f"s{n}": {"command": "x"} for n in range(clients.MAX_SERVERS + 5)}
+    parsed = parse(BY_ID["cursor"], json.dumps({"mcpServers": {"bad": 1, **many}}))
+    assert len(parsed.servers) == clients.MAX_SERVERS - 1 and str(clients.MAX_SERVERS) in parsed.problems[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a" + ".a" * 100_000 + " = 1", "[a" + ' . "a"' * 60_000 + "]", 'x = {"\\""' + '."\\""' * 60_000 + " = 1}", "a = " + "[" * 100_000, '"' + '\\"' * 400_000, "a" * 900_000, "x = 1\n" * 400_000],
+    ids=["dotted", "quoted", "escaped", "arrays", "quotes", "word", "large"],
+)
+def test_a_hostile_toml_file_is_refused_quickly(text):
+    started = time.perf_counter()
+    with pytest.raises(ValueError):
+        parse(BY_ID["codex"], text, suffix=".toml")
+    assert time.perf_counter() - started < 3
+
+
+def test_toml_values_that_json_does_not_have():
+    text = '[mcp_servers."a.b/c.d"]\ncommand = "x"\nargs = [1979-05-27, 1.5]\n'
+    assert parse(BY_ID["codex"], text, suffix=".toml").problems, "a date is no argument"
+    text = f'[mcp_servers.x]\ncommand = "x"\ntools = [1979-05-27T07:32:00Z, inf, nan, 0x{"f" * 5000}]\n'
+    (server,) = parse(BY_ID["codex"], text, suffix=".toml").servers
+    assert json.loads(json.dumps(dict(server.options), allow_nan=False))["tools"][1:3] == ["inf", "nan"]
 
 
 def test_every_client_has_an_identity_and_a_place(places):

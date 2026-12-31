@@ -7,18 +7,28 @@ is a new entry. Values that may be secrets are described, never kept.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import sys
 import tomllib
-from dataclasses import dataclass, field
+import urllib.parse
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from permitlayer_platform import jsonc
-from permitlayer_platform.redact import describe_value
+from permitlayer_platform.commands import absolute
+from permitlayer_platform.redact import describe_value, redact, storable
 
 MAX_FILE = 8 * 1024 * 1024
+MAX_TOML = 1024 * 1024
 MAX_SERVERS = 500
+MAX_TEXT = 128 * 1024  # Linux hands no longer argument or variable to a program
+_NAMES_FOR_ROOT = {
+    "project": re.compile(r"\$\{(?:workspaceFolder|workspaceRoot|CLAUDE_PROJECT_DIR)\}"),
+    "plugin": re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}"),
+}
 
 
 @dataclass(frozen=True)
@@ -44,7 +54,11 @@ class Places:
 
 @dataclass(frozen=True)
 class RawServer:
-    """One server entry with its real values. Lives in memory only."""
+    """One server entry with its real values. Lives in memory only.
+
+    Raises ValueError for an entry that could be neither stored nor started, so
+    that nothing further on has to expect one.
+    """
 
     name: str
     transport: str  # "stdio", "http" or "sse"
@@ -57,9 +71,44 @@ class RawServer:
     enabled: bool = True
     project: str | None = None  # for clients that keep project entries in a user file
     options: tuple[tuple[str, Any], ...] = ()  # client-specific switches that matter: auto-approval, trust, tool filters
+    scope: str = "user"  # or "project", "plugin", "manual"
+    root: str | None = None  # the directory of that project or plugin
+
+    def __post_init__(self) -> None:
+        if len(self.name) > 200 or redact(self.name) != self.name:
+            raise ValueError("its name is too long, or holds a credential or a character that cannot be stored")
+        for text in (self.name, self.command, *self.args, self.cwd, self.url, self.project, self.root, *(t for pair in (*self.env, *self.headers) for t in pair)):
+            if text and len(text) > MAX_TEXT:
+                raise ValueError(f"a value is longer than {MAX_TEXT} characters")
+            if text and ("\0" in text or storable(text) != text):
+                raise ValueError("a value holds a character that no program can be given")
+        try:
+            urllib.parse.urlsplit(self.url or "")
+        except ValueError:
+            raise ValueError("the address is not a URL") from None  # the original message repeats the address, with any password in it
+
+    def placed(self) -> "RawServer":
+        """The entry as its client starts it: with the name for its directory filled in and, if it belongs to a project, in that project.
+
+        A plugin is started in whatever project is open, which nobody knows here.
+        """
+        if not self.root:
+            return self
+        root, names = self.root, _NAMES_FOR_ROOT[self.scope]
+
+        def fill(text: str) -> str:
+            return names.sub(lambda _: root, text)
+
+        cwd = fill(self.cwd) if self.cwd else None
+        if self.scope == "project" and self.command:
+            cwd = absolute(cwd, root) if cwd else root
+        return replace(
+            self, command=fill(self.command) if self.command else None, args=tuple(map(fill, self.args)), cwd=cwd,
+            env=tuple((name, fill(value)) for name, value in self.env), headers=tuple((name, fill(value)) for name, value in self.headers),
+        )  # fmt: skip
 
     def shapes(self, pairs: tuple[tuple[str, str], ...]) -> dict[str, dict[str, Any]]:
-        return {name: describe_value(name, value).as_dict() for name, value in pairs}
+        return {redact(name): describe_value(name, value).as_dict() for name, value in pairs}
 
 
 @dataclass
@@ -178,6 +227,15 @@ def _within(path: Path, directory: Path) -> bool:
     return os.path.normcase(path).startswith(os.path.normcase(directory) + os.sep)
 
 
+@dataclass(frozen=True)
+class Place:
+    """Whose file it is, and what its entries belong to."""
+
+    client: Client
+    scope: str  # "user", "project" or "plugin"
+    root: str | None = None  # the directory of that project or plugin
+
+
 def find_in_tree(root: Path, *, names: set[str] | None = None, max_depth: int = 6, max_entries: int = 50_000) -> Iterator[Path]:
     """Client configuration files below *root*. Bounded, and links are not followed."""
     relative = sorted({name for client in CLIENTS for name in client.project})
@@ -207,29 +265,58 @@ def find_in_tree(root: Path, *, names: set[str] | None = None, max_depth: int = 
 # -- parsing -------------------------------------------------------------------------------------
 
 
-def parse(client: Client, text: str, *, suffix: str = ".json") -> Parsed:
-    """Read one configuration document. Raises ValueError when it cannot be read at all."""
-    document = tomllib.loads(text) if suffix == ".toml" else jsonc.loads(text)
+_KEY_CHAIN = re.compile(r"""(?<![\w\\-])(?:(?:[\w-]++|"(?:[^"\\\n]|\\.)*+"|'[^'\n]*+')[ \t]*+\.[ \t]*+)++""")
+
+
+def _toml(text: str) -> dict[str, Any]:
+    # The time tomllib needs for one key grows with the square of the dots in it: 2 s for 12 000, and 1 MiB has room for 500 000.
+    if len(text) > MAX_TOML or any(match[0].count(".") > 100 for match in _KEY_CHAIN.finditer(text)):
+        raise ValueError("too large, or a key has too many parts")
+    try:
+        return tomllib.loads(text)
+    except RecursionError as exc:
+        raise ValueError("nested too deeply") from exc
+
+
+def parse(client: Client, text: str, *, suffix: str = ".json", place: Place | None = None) -> Parsed:
+    """Read one configuration document. *place* says what it belongs to. Raises ValueError when it cannot be read at all."""
+    document = _toml(text) if suffix == ".toml" else jsonc.loads(text)
     result = Parsed()
     if not isinstance(document, dict):
         raise ValueError("the document is not an object")
     for path in client.settings:
         value = document.get(".".join(path), _dig(document, path))
         if value is not None:
-            result.settings[".".join(path)] = value
+            result.settings[".".join(path)] = _plain(value)
+    entries: list[tuple[str | None, str, Any]] = []
     for path in client.keys:
         table = _dig(document, path)
         if isinstance(table, dict):
-            _entries(table, None, result)
+            entries += [(None, name, entry) for name, entry in table.items()]
             break
         if table is not None:
             result.problems.append(f"{'.'.join(path)} is not an object")
-    if client.nested:
-        projects = document.get(client.nested[0])
-        for project, content in projects.items() if isinstance(projects, dict) else ():
-            table = content.get(client.nested[1]) if isinstance(content, dict) else None
-            if isinstance(table, dict):
-                _entries(table, project, result)
+    projects = document.get(client.nested[0]) if client.nested else None
+    for project, content in projects.items() if isinstance(projects, dict) else ():
+        table = content.get(client.nested[1]) if isinstance(content, dict) else None
+        entries += [(project, name, entry) for name, entry in table.items()] if isinstance(table, dict) else []
+    if len(entries) > MAX_SERVERS:
+        result.problems.append(f"only the first {MAX_SERVERS} of {len(entries)} entries were read")
+    for project, name, entry in entries[:MAX_SERVERS]:
+        shown = redact(name[:20_000])[:200]  # cut after redacting, so that no part of a credential is left
+        belongs = {"scope": "project", "root": project} if project else {"scope": place.scope, "root": place.root} if place else {}
+        try:
+            if project == "":
+                raise ValueError("it belongs to a project without a name")
+            server = _entry(name, entry, project=project, **belongs)
+            server.placed()  # what it grows to is held to the same limits
+            result.servers.append(server)
+        except ValueError as exc:
+            result.problems.append(f"{shown}: {exc}")
+            continue
+        ways = {key: str(entry[key]) for key in ("command", *_ADDRESSES) if entry.get(key)}
+        if len(set(ways.values())) > 1:
+            result.problems.append(f"{shown}: it has {' and '.join(ways)}, and clients differ in which one they use")
     return result
 
 
@@ -241,18 +328,17 @@ def _dig(value: Any, path: tuple[str, ...]) -> Any:
     return value
 
 
-def _entries(table: dict[str, Any], project: str | None, result: Parsed) -> None:
-    for name, entry in table.items():
-        if len(result.servers) >= MAX_SERVERS:
-            result.problems.append(f"only the first {MAX_SERVERS} servers were read")
-            return
-        if not isinstance(entry, dict):
-            result.problems.append(f"{name}: not an object")
-            continue
-        try:
-            result.servers.append(_entry(str(name)[:200], entry, project))
-        except ValueError as exc:
-            result.problems.append(f"{name}: {exc}")
+def _plain(value: Any, depth: int = 0) -> Any:
+    """A setting as it can be stored. TOML also has dates, infinite numbers and integers of any size."""
+    if isinstance(value, dict) and depth < 16:
+        return {storable(key): _plain(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, list) and depth < 16:
+        return [_plain(item, depth + 1) for item in value]
+    if isinstance(value, str):
+        return storable(value)
+    if value is None or isinstance(value, bool) or (isinstance(value, int) and abs(value) < 2**63) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    return hex(value) if isinstance(value, int) else "nested too deeply" if isinstance(value, (dict, list)) else str(value)
 
 
 def _strings(value: Any, what: str) -> tuple[str, ...]:
@@ -271,10 +357,13 @@ def _pairs(value: Any, what: str) -> tuple[tuple[str, str], ...]:
     return tuple((str(k), "" if v is None else str(v)) for k, v in value.items())
 
 
+_ADDRESSES = ("url", "serverUrl", "httpUrl", "uri", "endpoint")
 _OPTIONS = ("autoApprove", "alwaysAllow", "trust", "includeTools", "excludeTools", "tools", "disabledTools", "allowedTools", "enabled_tools", "disabled_tools", "oauth", "envFile")
 
 
-def _entry(name: str, entry: dict[str, Any], project: str | None) -> RawServer:
+def _entry(name: str, entry: Any, **belongs: Any) -> RawServer:
+    if not isinstance(entry, dict):
+        raise ValueError("not an object")
     command, args = entry.get("command"), _strings(entry.get("args"), "args")
     env = entry.get("env", entry.get("environment"))
     if isinstance(command, dict):  # Zed: {"command": {"path": …, "args": […], "env": {…}}}
@@ -284,12 +373,13 @@ def _entry(name: str, entry: dict[str, Any], project: str | None) -> RawServer:
         if not parts:
             raise ValueError("the command is empty")
         command, args = parts[0], (*parts[1:], *args)
-    url = next((entry[k] for k in ("url", "serverUrl", "httpUrl", "uri", "endpoint") if isinstance(entry.get(k), str) and entry[k]), None)
+    url = next((entry[k] for k in _ADDRESSES if isinstance(entry.get(k), str) and entry[k]), None)
     enabled = entry.get("disabled") is not True and entry.get("enabled") is not False
-    options = tuple((k, entry[k]) for k in _OPTIONS if k in entry)
+    options = tuple((k, _plain(entry[k])) for k in _OPTIONS if k in entry)
     if isinstance(command, str) and command.strip():
         cwd = entry.get("cwd")
-        return RawServer(name, "stdio", command, args, _pairs(env, "env"), cwd if isinstance(cwd, str) else None, None, (), enabled, project, options)
+        cwd = cwd if isinstance(cwd, str) else None
+        return RawServer(name, "stdio", command, args, _pairs(env, "env"), cwd, enabled=enabled, options=options, **belongs)
     if url:
         kind = str(entry.get("type", entry.get("transport", ""))).lower()
         headers = _pairs(entry.get("headers", entry.get("http_headers")), "headers")
@@ -298,5 +388,5 @@ def _entry(name: str, entry: dict[str, Any], project: str | None) -> RawServer:
             headers += (("Authorization", "Bearer ${" + variable + "}"),)
         headers += tuple((k, "${" + v + "}") for k, v in _pairs(entry.get("env_http_headers"), "env_http_headers"))
         old = kind == "sse" or (not kind and "httpUrl" not in entry and url.rstrip("/").endswith("/sse"))
-        return RawServer(name, "sse" if old else "http", None, (), (), None, url, headers, enabled, project, options)
+        return RawServer(name, "sse" if old else "http", url=url, headers=headers, enabled=enabled, options=options, **belongs)
     raise ValueError("neither a command nor a URL")
