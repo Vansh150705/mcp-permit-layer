@@ -42,6 +42,15 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
         ("pipx run mcp-server==1.0", "pypi:mcp-server", "1.0", True),
         (f"uvx --from git+https://github.com/a/b@{SHA} b", "git:git+https://github.com/a/b", SHA, True),
         ("uvx --from git+https://github.com/a/b b", "git:git+https://github.com/a/b", None, False),
+        # Credentials, and what follows the path, are not part of a repository's identity.
+        ("uvx --from git+https://q8Fj2kD9x7Lm@github.com/a/b b", "git:git+https://github.com/a/b", None, False),
+        (f"uvx --from git+https://ada:hunter2222@github.com/a/b.git@{SHA} b", "git:git+https://github.com/a/b.git", SHA, True),
+        ("uvx --from git+ssh://git@github.com/a/b@v1 b", "git:git+ssh://github.com/a/b", "v1", False),
+        (f"uvx --from git+https://github.com/a/b@{SHA}#subdirectory=src/x b", "git:git+https://github.com/a/b#subdirectory=src/x", SHA, True),
+        (f"npx git+https://q8Fj2kD9x7Lm@github.com/a/b.git#{SHA}", "git:git+https://github.com/a/b.git", SHA, True),
+        ("npx git@github.com:a/b", "git:git@github.com:a/b", None, False),
+        ("uvx --from git+https://[broken b", "git:git+https://[broken", None, False),
+        ("uvx svn+https://correcthorse@h.example/a", "command:svn+https://h.example/a", None, None),
         ("docker run -i --rm -e TOKEN mcp/github", "oci:mcp/github", None, False),
         ("docker run -i --rm -v /a:/b mcp/github:1.2", "oci:mcp/github", "1.2", False),
         ("docker run -i --rm reg.example:5000/x/y@sha256:" + "a" * 64, "oci:reg.example:5000/x/y", "sha256:" + "a" * 64, True),
@@ -75,10 +84,74 @@ def test_packages(line, identity, version, pinned):
         (["bash", "-lc", "node /srv/s.js"], None, "path:/srv/s.js"),
         (["bash", "/srv/start.sh"], None, "path:/srv/start.sh"),
         (["deno", "run", "--allow-net", "/srv/s.ts"], None, "path:/srv/s.ts"),
+        # The same words in another directory start another program.
+        (["node", "./server.js"], "/srv/app", "path:/srv/app/server.js"),
+        (["node", "..\\x\\.\\server.js"], "C:\\srv\\app", "path:C:\\srv\\x\\server.js"),
+        (["node", "C:\\srv\\app/server.js"], None, "path:C:\\srv\\app\\server.js"),
+        (["./run.sh"], "/srv/app", "path:/srv/app/run.sh"),
+        (["npx", "./tools/server"], "/srv/app", "path:/srv/app/tools/server"),
+        (["uvx", "--from", "./pkg", "server"], "/srv/app", "path:/srv/app/pkg"),
+        (["uvx", "--from", "pkg/dist/x-1.0-py3-none-any.whl", "server"], "/srv/app", "path:/srv/app/pkg/dist/x-1.0-py3-none-any.whl"),
+        (["uv", "--directory", "sub", "run", "server.py"], "/srv/app", "path:/srv/app/sub/server.py"),
+        (["uv", "run", "my-server"], "/srv/app", "path:/srv/app#my-server"),
+        (["python", "-m", "my_server"], "/srv/app", "path:/srv/app#my_server"),
+        (["cargo", "run", "--manifest-path", "x/Cargo.toml"], "/srv", "path:/srv/x/Cargo.toml"),
+        # What a variable stands for is not known here, but it is no directory below this one.
+        (["node", "$HOME/s.js"], "/srv/app", "path:$HOME/s.js"),
+        (["node", "%APPDATA%\\s.js"], "C:\\srv", "path:%APPDATA%\\s.js"),
     ],
 )
 def test_local_programs(argv, cwd, identity):
     assert analyse(argv[0], argv[1:], cwd).identity == identity
+
+
+@pytest.mark.parametrize(
+    ("argv", "identity"),
+    [
+        (["bash", "-c", "API_KEY=x1 REGION=eu npx -y some-server@1.0.0"], "npm:some-server"),
+        (["npx -y some-server@1.0.0"], "npm:some-server"),  # a whole line where the program belongs
+        (["API_KEY=x1 npx -y some-server@1.0.0"], "npm:some-server"),
+        (["C:\\Program Files\\Acme\\server.exe"], "path:C:\\Program Files\\Acme\\server.exe"),
+        (["/opt/my server/run"], "path:/opt/my server/run"),
+    ],
+)
+def test_command_lines_in_one_string(argv, identity):
+    assert analyse(argv[0], argv[1:]).identity == identity
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (["bash", "-c", "a | b"], ["bash", "-c", "a | c"]),
+        (["cmd", "/c", "a & b"], ["cmd", "/c", "a & c"]),
+        (["powershell", "-enc", "AAAA"], ["powershell", "-enc", "BBBB"]),
+        (["python", "-c", "import a"], ["python", "-c", "import b"]),
+        (["node", "-e", "one()"], ["node", "-e", "two()"]),
+        (["wsl", "-d", "Debian", "./a"], ["wsl", "-d", "Debian", "./b"]),
+        (["docker", "exec", "-i", "a", "node"], ["docker", "exec", "-i", "b", "node"]),
+        (["npm", "run", "a"], ["npm", "run", "b"]),
+        (["bun", "run", "a"], ["bun", "run", "b"]),
+        (["deno", "task", "a"], ["deno", "task", "b"]),
+        (["cargo", "run", "--bin", "a"], ["cargo", "run", "--bin", "b"]),
+        (["uv", "run", "a"], ["uv", "run", "b"]),
+        (["pipenv", "run", "a"], ["pipenv", "run", "b"]),
+        (["timeout", "9", "./a"], ["timeout", "9", "./b"]),
+        (["a | b"], ["a | c"]),
+    ],
+)
+def test_what_a_general_program_starts_is_part_of_the_identity(first, second):
+    one, other = analyse(first[0], first[1:]), analyse(second[0], second[1:])
+    assert one.identity != other.identity, "a review of one must not cover the other"
+    assert one.identity == analyse(first[0], first[1:]).identity and one.identity.startswith("command:")
+    assert one.identity != analyse(first[0], first[1:], "/elsewhere").identity
+
+
+def test_an_identity_says_nothing_about_credentials():
+    lines = [["bash", "-c", f"API_KEY={key} server | tee log"] for key in ("q8fj2kd9", "z7xk3mw1aa")]
+    first, second = (analyse(line[0], line[1:]).identity for line in lines)
+    assert first == second, "another credential is not another server"
+    accounts = [normal_url(f"https://h.example/api/s/{account}/mcp") for account in ("OGQ0ZjFiM2MtNWU2Zi00YTdiLTk4YzE6cTh", "OGQ0ZjFiM2MtNWU2Zi00YTdiLTk4YzE6cTk")]
+    assert accounts[0] != accounts[1] and "OGQ0" not in accounts[0] and accounts[0].startswith("https://h.example/api/s/~")
 
 
 def test_a_bridge_is_the_server_behind_it():
@@ -103,10 +176,16 @@ def test_names_and_urls():
     assert normal_url("HTTPS://user:pw@Host.Example:8443/a/b/?q=1#f") == "https://host.example:8443/a/b"
     assert display_name(analyse("npx", ["@acme/files@1.0.0"])) == "files"
     assert display_name(for_url("https://mcp.example.com/x")) == "mcp.example.com"
+    for text in ("http://[x/", "https://user:pw@[x/", "https://h.example:port/a?key=1", "${MCP_URL}", "https://", "", "//", "https://[::1]:1/"):
+        assert "pw" not in normal_url(text) and "key" not in normal_url(text)
+        assert display_name(for_url(text)) or not text
 
 
-@settings(max_examples=400, deadline=None)
-@given(st.lists(st.sampled_from(["npx", "uvx", "uv", "run", "docker", "cmd", "/c", "bash", "-c", "-m", "--from", "--", "-", "", "a|b", "env", "X=1", "python", "@", "x@1"]), min_size=1, max_size=8))
+@settings(max_examples=1500, deadline=None)
+@given(st.lists(st.sampled_from(
+    ["npx", "uvx", "uv", "run", "docker", "cmd", "/c", "bash", "-c", "-m", "--from", "--", "-", "", "a|b", "env", "X=1", "python", "@", "x@1", "node", "-e", "a b", "bash -c 'X=1 a b'", "http://[x",
+     "git+https://[x@y@z#a", "mcp-remote", "'", "\ud800", "uvx x"]
+), min_size=1, max_size=8))  # fmt: skip
 def test_any_command_line_gets_an_identity(argv):
     found = analyse(argv[0], argv[1:])
     assert ":" in found.identity
