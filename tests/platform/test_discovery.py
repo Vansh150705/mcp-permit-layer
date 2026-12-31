@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -162,7 +163,7 @@ def test_every_client_has_an_identity_and_a_place(places):
     assert len(BY_ID) == len(CLIENTS)
     for client, path in known_files(places):
         assert path.is_absolute(), client.id
-        assert clients.client_for(path, places).id == client.id or client.id == "claude-code"
+        assert clients.place_of(path, places).client.id == client.id or client.id == "claude-code"
     assert all(entry["path"] and entry["client"] for entry in preview(places))
 
 
@@ -185,8 +186,27 @@ def test_a_directory_scope_finds_project_files_and_skips_dependencies(core, tmp_
     write(root / "app" / ".vscode" / "mcp.json", {"servers": {"b": {"command": "y"}}})
     write(root / "app" / "node_modules" / "p" / ".mcp.json", {"mcpServers": {"evil": {"command": "z"}}})
     core.scopes.create("config", str(root), {}, core.admin)
-    found = {(client.id, path.name) for client, path, _ in targets(core.inventory)}
+    found = {(place.client.id, path.name) for place, path in targets(core.inventory)}
     assert found == {("claude-code", ".mcp.json"), ("vscode", "mcp.json")}
+
+
+def test_a_name_in_capitals_is_found_where_a_client_would_find_it(core, places, tmp_path):
+    plugin = places.home / ".claude" / "plugins" / "cache" / "p"
+    for directory in (tmp_path / "work" / "app", plugin):
+        write(directory / ".MCP.JSON", {"mcpServers": {"x": {"command": "x"}}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    same = (plugin / ".mcp.json").exists()  # on this file system
+    assert discover(core.inventory, KEY, "ada")["states"].get("parsed", 0) == (2 if same else 0)
+
+
+@pytest.mark.parametrize("name", ["$HOME", "%TEMP%", "~", "${HOME}"])
+def test_a_directory_named_like_a_variable_is_that_directory(core, tmp_path, name):
+    write(tmp_path / "work" / name / ".mcp.json", {"mcpServers": {"x": {"command": "x"}}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["states"] == {"parsed": 1}
+    (row,) = core.inventory.declarations()
+    assert core.inventory.exact(row["id"]).command == "x"
 
 
 def test_a_typed_path_may_use_them(core, tmp_path, monkeypatch):
@@ -197,10 +217,140 @@ def test_a_typed_path_may_use_them(core, tmp_path, monkeypatch):
             core.scopes.create("config", bad, {}, core.admin)
 
 
+def test_a_profile_on_a_network_drive_does_not_stop_discovery(core, places):
+    core.scopes.places = clients.Places(places.home, Path("//fileserver/profiles/ada"))
+    write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"x": {"command": "x"}}})
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    states = discover(core.inventory, KEY, "ada")["states"]
+    assert states["parsed"] == 1 and states["unreadable"] > 1
+    assert any("etwork" in f["detail"] for f in config_files(core.inventory) if f["state"] == "unreadable")
+
+
 def test_network_paths_are_refused():
     for path in ("\\\\server\\share\\x", "//server/share/x", "\\/server/x"):
         with refused("invalid"):
             normal_path(path)
+
+
+def link_directory(link, target):
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))  # needs no privilege, unlike a symbolic link
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_linked_directory_inside_a_scope_is_not_read(core, tmp_path):
+    write(tmp_path / "outside" / "mcp.json", {"mcpServers": {"x": {"command": "x"}}})
+    write(tmp_path / "outside" / "deeper" / ".mcp.json", {"mcpServers": {"y": {"command": "y"}}})
+    root = tmp_path / "work"
+    root.mkdir()
+    link_directory(root / ".cursor", tmp_path / "outside")  # the name that Cursor's project file is under
+    link_directory(root / "lib", tmp_path / "outside")
+    core.scopes.create("config", str(root), {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["states"].get("parsed", 0) == 0
+    assert core.inventory.declarations() == []
+    assert (root / "lib" / "mcp.json").is_file() and not core.scopes.allows_path("config", root / "lib" / "mcp.json")
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        '{"mcpServers": {"bad": {"command": "a", "autoApprove": NaN}, "ok": {"command": "b"}}}',
+        '{"mcpServers": {"bad": {"command": "\\ud800"}, "ok": {"command": "b"}}}',
+        '{"mcpServers": {"bad": {"url": "http://[x"}, "ok": {"command": "b"}}}',
+        '{"mcpServers": {"\\udfff": {"command": "a"}, "ok": {"command": "b"}}}',
+        '{"mcpServers": {"bad": {"command": "a", "args": ["' + "${workspaceFolder}" * 7000 + '"]}, "ok": {"command": "b"}}}',
+        '{"mcpServers": ' + '{"a":' * 5000,
+    ],
+    ids=["nan", "surrogate", "url", "name", "growing", "nesting"],
+)
+def test_one_hostile_file_does_not_stop_discovery(core, places, tmp_path, hostile):
+    write(tmp_path / "work" / ".cursor" / "mcp.json", hostile)
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"good": {"command": "node", "args": ["/srv/ok.js"]}}})
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    discover(core.inventory, KEY, "ada")
+    names = {d["name"] for d in core.inventory.declarations()}
+    assert "good" in names and "bad" not in names
+    (row,) = [f for f in config_files(core.inventory) if "work" in f["path"]]
+    assert row["detail"], "the problem is on record"
+    assert ("ok" in names) == (row["state"] == "parsed"), "one bad entry does not hide its neighbours"
+
+
+def test_an_unexpected_error_in_one_file_is_that_files_problem(core, tmp_path, monkeypatch):
+    for project in ("a", "b"):
+        write(tmp_path / "work" / project / ".mcp.json", {"mcpServers": {project: {"command": "x"}}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    real = clients.parse
+    monkeypatch.setattr(clients, "parse", lambda client, text, **more: 1 / 0 if '"a"' in text else real(client, text, **more))
+    assert discover(core.inventory, KEY, "ada")["states"] == {"parsed": 1, "unreadable": 1}
+    assert [d["name"] for d in core.inventory.declarations()] == ["b"]
+    assert [f["detail"] for f in config_files(core.inventory) if f["state"] == "unreadable"] == ["Internal error: ZeroDivisionError"]
+
+
+def test_a_search_that_left_something_out_says_so(core, tmp_path, monkeypatch):
+    for number in range(4):
+        write(tmp_path / "work" / f"p{number}" / ".mcp.json", {"mcpServers": {f"s{number}": {"command": "x"}}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["left_out"] == []
+    monkeypatch.setattr(clients, "MAX_ENTRIES", 5)
+    result = discover(core.inventory, KEY, "ada")
+    assert result["states"]["parsed"] < 4 and len(result["left_out"]) == 1 and str(tmp_path / "work") in result["left_out"][0]
+    assert core.audit.page(action="discovery.run")[0]["detail"]["left_out"] == 1
+
+
+def test_a_large_directory_does_not_hide_the_projects_beside_it(tmp_path, monkeypatch):
+    write(tmp_path / "a" / ".mcp.json", {})
+    for number in range(30):
+        write(tmp_path / "z" / "data" / f"{number}" / "x.json", {})
+    monkeypatch.setattr(clients, "MAX_ENTRIES", 20)
+    left_out = []
+    assert list(clients.find_in_tree(tmp_path, left_out=left_out)) == [tmp_path / "a" / ".mcp.json"] and len(left_out) == 1
+
+
+def test_a_long_list_of_problems_keeps_its_length(core, tmp_path):
+    write(tmp_path / "work" / ".mcp.json", {"mcpServers": {f"server {number:03}": 1 for number in range(300)}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    discover(core.inventory, KEY, "ada")
+    (row,) = config_files(core.inventory)
+    assert len(row["detail"]) <= 1000 and "300 problems" in row["detail"]
+
+
+def test_a_name_that_is_not_text_is_passed_over(core, tmp_path):
+    write(tmp_path / "work" / "\udcff" / ".mcp.json", {"mcpServers": {"x": {"command": "x"}}})
+    write(tmp_path / "work" / "fine" / ".mcp.json", {"mcpServers": {"y": {"command": "y"}}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["states"] == {"parsed": 1, "unreadable": 1}
+    assert [d["name"] for d in core.inventory.declarations()] == ["y"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+def test_a_loop_of_links_does_not_stop_discovery(core, places):
+    write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"x": {"command": "x"}}})
+    (places.home / ".lmstudio").symlink_to(places.home / ".lmstudio")
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["states"]["parsed"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+def test_an_authorised_file_that_became_a_link_is_not_read(core, tmp_path):
+    file = write(tmp_path / "servers.json", {"mcpServers": {"x": {"command": "x"}}})
+    core.scopes.create("config", str(file), {}, core.admin)
+    file.unlink()
+    file.symlink_to(write(tmp_path / "secret.json", {"mcpServers": {"y": {"command": "y"}}}))
+    assert discover(core.inventory, KEY, "ada")["states"] == {"unreadable": 1} and core.inventory.declarations() == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+def test_a_known_file_may_be_a_link(core, places, tmp_path):
+    (places.home / ".cursor").mkdir()
+    (places.home / ".cursor" / "mcp.json").symlink_to(write(tmp_path / "dotfiles" / "cursor.json", {"mcpServers": {"x": {"command": "x"}}}))
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    assert discover(core.inventory, KEY, "ada")["states"]["parsed"] == 1
+    (row,) = core.inventory.declarations()
+    assert core.inventory.exact(row["id"]).command == "x"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")

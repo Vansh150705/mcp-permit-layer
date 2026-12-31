@@ -13,6 +13,7 @@ import re
 import sys
 import tomllib
 import urllib.parse
+from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -25,6 +26,7 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_TOML = 1024 * 1024
 MAX_SERVERS = 500
 MAX_TEXT = 128 * 1024  # Linux hands no longer argument or variable to a program
+MAX_ENTRIES = 50_000  # names looked at in one search
 _NAMES_FOR_ROOT = {
     "project": re.compile(r"\$\{(?:workspaceFolder|workspaceRoot|CLAUDE_PROJECT_DIR)\}"),
     "plugin": re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}"),
@@ -206,27 +208,6 @@ def known_trees(places: Places) -> list[tuple[Client, Path, str]]:
     return [(client, directory, name) for client in CLIENTS for directory, name in client.trees(places)]
 
 
-def client_for(path: Path, places: Places) -> Client | None:
-    """The client that reads *path*, by location first and by project file name second."""
-    for client, known in known_files(places):
-        if _same(path, known):
-            return client
-    for client, directory, name in known_trees(places):
-        if path.name == name and _within(path, directory):
-            return client
-    parts = path.as_posix().lower()
-    best = [(len(name), client) for client in CLIENTS for name in client.project if parts.endswith("/" + name.lower())]
-    return max(best, key=lambda pair: pair[0])[1] if best else None
-
-
-def _same(a: Path, b: Path) -> bool:
-    return os.path.normcase(a) == os.path.normcase(b)
-
-
-def _within(path: Path, directory: Path) -> bool:
-    return os.path.normcase(path).startswith(os.path.normcase(directory) + os.sep)
-
-
 @dataclass(frozen=True)
 class Place:
     """Whose file it is, and what its entries belong to."""
@@ -236,30 +217,50 @@ class Place:
     root: str | None = None  # the directory of that project or plugin
 
 
-def find_in_tree(root: Path, *, names: set[str] | None = None, max_depth: int = 6, max_entries: int = 50_000) -> Iterator[Path]:
-    """Client configuration files below *root*. Bounded, and links are not followed."""
-    relative = sorted({name for client in CLIENTS for name in client.project})
+def place_of(path: Path, places: Places) -> Place | None:
+    """The client that reads *path*, by location first and by project file name second."""
+    if client := next((c for c, known in known_files(places) if os.path.normcase(path) == os.path.normcase(known)), None):
+        return Place(client, "user")
+    for client, directory, name in known_trees(places):
+        if path.name == name and os.path.normcase(path).startswith(os.path.normcase(directory) + os.sep):
+            return Place(client, "plugin", str(path.parent))
+    parts = path.as_posix().lower()
+    matches = [(name, client) for client in CLIENTS for name in client.project if parts.endswith("/" + name.lower())]
+    if not matches:
+        return None
+    name, client = max(matches, key=lambda match: len(match[0]))
+    return Place(client, "project", str(path.parents[name.count("/")]))
+
+
+def find_in_tree(root: Path, *, names: set[str] | None = None, max_depth: int = 6, left_out: list[str] | None = None) -> Iterator[Path]:
+    """Client configuration files below *root*, level by level. Bounded, and no link is followed. *left_out* receives what could not be searched."""
+    left_out = [] if left_out is None else left_out
+    wanted = [tuple(name.split("/")) for name in sorted(names or {name for client in CLIENTS for name in client.project})]
     seen = 0
-    pending = [(root, 0)]
+    pending = deque([(root, 0)])
     while pending:
-        directory, depth = pending.pop()
+        directory, depth = pending.popleft()
         try:
             entries = sorted(os.scandir(directory), key=lambda e: e.name)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        for entry in entries:
-            seen += 1
-            if seen > max_entries:
-                return
-            if names and entry.name in names and entry.is_file(follow_symlinks=False):
-                yield Path(entry.path)
-            if entry.is_dir(follow_symlinks=False) and entry.name not in SKIP_DIRECTORIES and depth < max_depth:
-                pending.append((Path(entry.path), depth + 1))
-        if names is None:
-            for name in relative:
-                candidate = directory / name
-                if candidate.is_file() and not candidate.is_symlink():
-                    yield candidate
+        except OSError as exc:
+            left_out.append(f"{directory}: {exc.strerror}")
+            continue
+        seen += len(entries)
+        if seen > MAX_ENTRIES:
+            left_out.append(f"{root}: it holds more than {MAX_ENTRIES} files and directories, and the search ended at {directory}")
+            return
+        pending += [
+            (Path(entry.path), depth + 1) for entry in entries
+            if depth < max_depth and entry.is_dir(follow_symlinks=False) and not entry.is_junction() and entry.name not in SKIP_DIRECTORIES
+        ]  # fmt: skip
+        present = {entry.name.casefold() for entry in entries}  # some file systems find "mcp.json" under "MCP.JSON" too, and so do the clients on them
+        for name in wanted:
+            if name[0].casefold() in present:
+                steps = [directory.joinpath(*name[: n + 1]) for n in range(len(name))]
+                if not any(step.is_symlink() or step.is_junction() for step in steps) and steps[-1].is_file():
+                    yield steps[-1]
 
 
 # -- parsing -------------------------------------------------------------------------------------

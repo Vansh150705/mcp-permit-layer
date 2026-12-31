@@ -16,7 +16,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 from permitlayer_platform import clients, ids
 from permitlayer_platform.audit import AuditTrail
@@ -112,7 +112,7 @@ class Inventory:
         )  # fmt: skip
         return ident, True
 
-    def declare(self, client: str, path: str, raw: RawServer, actor: str, *, scope: str = "user") -> tuple[str, str, list[Change]]:
+    def declare(self, client: str, path: str, raw: RawServer, actor: str) -> tuple[str, str, list[Change]]:
         """Record one entry. Returns the server, the declaration and what changed."""
         moment, project = ids.now(), raw.project or ""
         digest, spec = self.digest(raw), dumps(self.spec(raw))
@@ -127,7 +127,7 @@ class Inventory:
                 ident = ids.new_id("dcl")
                 self.db.insert(
                     "declarations",
-                    {"id": ident, "server_id": server_id, "client": client, "scope": scope, "path": path, "project": project, "name": raw.name,
+                    {"id": ident, "server_id": server_id, "client": client, "scope": raw.scope, "path": path, "project": project, "name": raw.name,
                      "digest": digest, "spec": spec, "enabled": int(raw.enabled), "first_seen_at": moment, "last_seen_at": moment},
                 )  # fmt: skip
                 if not added:
@@ -141,23 +141,24 @@ class Inventory:
                     changes.append(Change("declaration.changed", server_id, name, client, path, "it starts something else now" if moved else "its command, address or environment changed"))
                 self.db.update(
                     "declarations", {"id": ident},
-                    {"server_id": server_id, "digest": digest, "spec": spec, "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": scope},
+                    {"server_id": server_id, "digest": digest, "spec": spec, "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": raw.scope},
                 )  # fmt: skip
         return server_id, ident, changes
 
-    def sync_file(self, client: Client, path: Path, parsed: Parsed, actor: str, *, scope: str) -> list[Change]:
+    def sync_file(self, client: Client, path: Path, parsed: Parsed, actor: str) -> list[Change]:
         """Record everything one file declares, and close what it no longer does."""
         changes: list[Change] = []
         seen: set[str] = set()
         with self.db.tx():
             for raw in parsed.servers:
-                _, ident, found = self.declare(client.id, str(path), raw, actor, scope="project" if raw.project else scope)
+                _, ident, found = self.declare(client.id, str(path), raw, actor)
                 seen.add(ident)
                 changes += found
-            changes += self._gone(str(path), client.id, seen)
+            changes += self.close_file(str(path), client.id, seen)
         return changes
 
-    def _gone(self, path: str, client: str, keep: set[str]) -> list[Change]:
+    def close_file(self, path: str, client: str, keep: Collection[str] = ()) -> list[Change]:
+        """Mark what a file no longer declares as gone: everything recorded for it but *keep*."""
         rows = self.db.all(
             "SELECT d.id, d.server_id, d.client, d.path, s.name FROM declarations d JOIN servers s ON s.id = d.server_id "
             "WHERE d.path = ? AND d.client = ? AND d.gone_at IS NULL",
@@ -172,8 +173,9 @@ class Inventory:
 
     def add_manual(self, raw: RawServer, actor: str, *, client: str = "manual", label: str = "added by hand") -> tuple[str, str]:
         """Record an entry that has no file. Its exact form is sealed in the vault."""
+        raw = replace(raw, scope="manual")
         with self.db.tx():
-            server_id, ident, _ = self.declare(client, label, raw, actor, scope="manual")
+            server_id, ident, _ = self.declare(client, label, raw, actor)
             self.vault.put(f"declaration:{ident}", dumps(asdict(raw)), actor)
             self.audit.record(actor, "inventory.add", server_id, name=raw.name, client=client)
         return server_id, ident
@@ -200,11 +202,11 @@ class Inventory:
             self.audit.record(actor, "inventory.status", server_id, name=row["name"], was=row["status"], now=status, note=note)
 
     def describe(self, server_id: str, actor: str, *, name: str | None = None, owner: str | None = None, notes: str | None = None, tags: list[str] | None = None) -> None:
-        changes = {k: v.strip()[:2000] for k, v in {"name": name, "owner": owner, "notes": notes}.items() if v is not None}
+        changes = {k: redact(v.strip())[:2000] for k, v in {"name": name, "owner": owner, "notes": notes}.items() if v is not None}
         if name is not None and not changes["name"]:
             raise invalid("A server needs a name.")
         if tags is not None:
-            changes["tags"] = dumps(sorted({t.strip()[:40] for t in tags if t.strip()})[:20])
+            changes["tags"] = dumps(sorted({redact(t.strip())[:40] for t in tags if t.strip()})[:20])
         with self.db.tx():
             self.require(server_id)
             if changes:
@@ -250,12 +252,12 @@ class Inventory:
         if row["scope"] == "manual":
             stored = loads(self.vault.reveal(f"declaration:{ident}"))
             return RawServer(**{**stored, **{k: tuple(map(tuple, stored[k])) for k in ("env", "headers", "options")}, "args": tuple(stored["args"])})
-        path = self.scopes.require_path("config", row["path"])
-        state, text = read_config(path)
+        path = Path(row["path"])
+        state, text = read_config(self.scopes.require_path("config", path))
         if text is None:
             raise conflict(f"{path} is {state} now. Run discovery again.", code="declaration_changed")
         try:
-            parsed = clients.parse(clients.BY_ID[row["client"]], text, suffix=path.suffix.lower())
+            parsed = clients.parse(clients.BY_ID[row["client"]], text, suffix=path.suffix.lower(), place=clients.place_of(path, self.scopes.places))
         except ValueError as exc:
             raise conflict(f"{path} can no longer be read: {exc}.", code="declaration_changed") from exc
         for raw in parsed.servers:
