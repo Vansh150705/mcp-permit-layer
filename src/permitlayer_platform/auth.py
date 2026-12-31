@@ -7,12 +7,14 @@ import hmac
 import re
 import secrets
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from permitlayer_platform import ids
 from permitlayer_platform.audit import AuditTrail
 from permitlayer_platform.db import Database
 from permitlayer_platform.errors import PlatformError, conflict, forbidden, invalid, not_found
+from permitlayer_platform.redact import redact
 
 ROLES = ("viewer", "analyst", "operator", "admin")  # each includes the ones before it
 PERMISSIONS: dict[str, str] = {  # permission -> the lowest role that has it
@@ -60,18 +62,24 @@ SYSTEM = Principal("system", "system", "admin", "system")
 
 
 def _digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    return f"scrypt${salt.hex()}${hashlib.scrypt(password.encode('utf-8'), salt=salt, **_SCRYPT).hex()}"
+    return f"scrypt${salt.hex()}${hashlib.scrypt(password.encode('utf-8', 'surrogatepass'), salt=salt, **_SCRYPT).hex()}"
 
 
 def check_password(password: str, stored: str) -> bool:
     _, salt, expected = stored.split("$")
-    actual = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt), **_SCRYPT)
+    actual = hashlib.scrypt(password.encode("utf-8", "surrogatepass"), salt=bytes.fromhex(salt), **_SCRYPT)
     return hmac.compare_digest(actual, bytes.fromhex(expected))
+
+
+@cache
+def _decoy() -> str:
+    """Compared against when a username does not exist, so that answer takes as long as a wrong password."""
+    return hash_password(secrets.token_hex(16))
 
 
 def _check_new_password(password: str, username: str) -> None:
@@ -87,8 +95,7 @@ class Accounts:
     def __init__(self, db: Database, audit: AuditTrail) -> None:
         self.db = db
         self.audit = audit
-        # Compared against when a username does not exist, so that answer takes as long as a wrong password.
-        self._decoy = hash_password(secrets.token_hex(16))
+        _decoy()  # made now, so that the first refused sign-in takes no longer than the others
 
     # -- first run -------------------------------------------------------------------
 
@@ -166,19 +173,20 @@ class Accounts:
 
     def login(self, username: str, password: str, address: str) -> tuple[str, Principal]:
         """Check the password; return a new session token and who it belongs to."""
-        keys = (f"user:{username.lower()}", f"addr:{address}")
+        keys = (f"user:{_digest(username.lower())}", f"addr:{address}")
         since = ids.after(-LOCKOUT_SECONDS)
         for key, limit in zip(keys, (LOCKOUT_FAILURES, LOCKOUT_FAILURES * 4), strict=True):
             if self.db.value("SELECT COUNT(*) FROM login_failures WHERE key = ? AND at > ?", (key, since)) >= limit:
                 raise PlatformError("locked_out", "Too many failed attempts. Try again in a few minutes.", status=429)
-        user = self.db.one("SELECT * FROM users WHERE username = ?", (username,))
-        correct = check_password(password[:1024], user["password"] if user else self._decoy)
+        user = self.db.one("SELECT * FROM users WHERE username = ?", (username,)) if _USERNAME.match(username) else None
+        correct = check_password(password[:1024], user["password"] if user else _decoy())
         if not user or not correct or user["disabled"]:
             with self.db.tx():
                 self.db.execute("DELETE FROM login_failures WHERE at <= ?", (since,))
                 for key in keys:
                     self.db.insert("login_failures", {"key": key, "at": ids.now()})
-                self.audit.record("anonymous", "session.refused", username[:64], address=address)
+                # Some people type their password as the name, so only the name of an account is kept.
+                self.audit.record("anonymous", "session.refused", user["username"] if user else "", known=bool(user), address=address)
             raise PlatformError("bad_login", "The username or password is not right.", status=401)
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         moment = ids.now()
@@ -229,14 +237,14 @@ class Accounts:
             raise invalid("A token needs a name of at most 100 characters.")
         if ROLES.index(role) > ROLES.index(actor.role):
             raise forbidden("A token cannot have more rights than the person who creates it.")
-        ident, token = ids.new_id("tok"), "plt_" + secrets.token_urlsafe(32)
+        ident, token, name = ids.new_id("tok"), "plt_" + secrets.token_urlsafe(32), redact(name.strip())
         with self.db.tx():
             self.db.insert(
                 "api_tokens",
-                {"id": ident, "name": name.strip(), "digest": _digest(token), "role": role, "owner_id": actor.id if actor.kind == "user" else None,
+                {"id": ident, "name": name, "digest": _digest(token), "role": role, "owner_id": actor.id if actor.kind == "user" else None,
                  "created_by": actor.name, "created_at": ids.now(), "expires_at": ids.after(days * 86400) if days else None},
             )  # fmt: skip
-            self.audit.record(actor.name, "token.create", name.strip(), role=role, days=days)
+            self.audit.record(actor.name, "token.create", name, role=role, days=days)
         return ident, token
 
     def token(self, token: str) -> Principal | None:

@@ -224,6 +224,32 @@ def test_a_wrong_password_and_an_unknown_user_look_the_same_and_lock_out(core):
     assert core.accounts.login("ada", PASSWORD, "10.0.0.2")
 
 
+def test_what_was_typed_as_a_name_is_kept_only_if_it_is_one(core):
+    """People type their password there, and the audit trail is for good."""
+    core.accounts.create_user("ada", PASSWORD, "admin", core.admin)
+    for typed in (PASSWORD, PASSWORD * 1000, "ADA", "\ud800"):
+        with refused("bad_login"):
+            core.accounts.login(typed, "wrong", "10.0.0.1")
+    assert [(row["target"], row["detail"]["known"]) for row in core.audit.page(action="session.refused")] == [("", False), ("ada", True), ("", False), ("", False)]
+    kept = str([core.db.all(f"SELECT * FROM {table}") for table in ("audit", "login_failures", "settings")])
+    assert PASSWORD not in kept and PASSWORD.lower() not in kept
+
+
+def test_what_is_not_text_is_a_wrong_password_or_token(core):
+    core.accounts.create_user("ada", PASSWORD, "admin", core.admin)
+    with refused("bad_login"):
+        core.accounts.login("ada", "\ud800", "10.0.0.1")
+    assert core.db.value("SELECT COUNT(*) FROM login_failures") == 2
+    assert core.accounts.token("\ud800") is None and core.accounts.session("\ud800") is None
+
+
+def test_a_token_named_after_a_credential_does_not_keep_it(core):
+    ada, secret = core.accounts.create_user("ada", PASSWORD, "admin", core.admin), "ghp_" + "a1B2" * 9
+    _, token = core.accounts.create_token(f"for {secret}", "viewer", ada)
+    assert core.accounts.token(token).name.startswith("token:for [redacted")
+    assert secret not in str([core.db.all(f"SELECT * FROM {table}") for table in ("audit", "api_tokens")])
+
+
 def test_the_last_administrator_cannot_be_removed(core):
     ada = core.accounts.create_user("ada", PASSWORD, "admin", core.admin)
     for change in ({"role": "viewer"}, {"disabled": True}):
