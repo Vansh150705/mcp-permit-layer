@@ -30,6 +30,7 @@ from permitlayer_platform.auth import Principal
 from permitlayer_platform.clients import Places, known_files, known_trees
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, forbidden, invalid, not_found
+from permitlayer_platform.redact import redact, redact_obj
 
 KINDS = ("config", "source", "network", "launch")
 THIS_USER = "@this-user"
@@ -52,15 +53,27 @@ class Scope:
     options: dict[str, Any]
 
 
-def normal_path(text: str) -> Path:
-    """An absolute path with links and ``..`` resolved, so that comparing two of them means something."""
-    text = os.path.expandvars(text.strip())
-    if text[:2].replace("\\", "/") == "//":  # looking at \\server\share makes Windows sign in to that server
+def real_path(path: str | Path) -> Path:
+    """*path* with links and ``..`` resolved, so that comparing two of them means something. Raises only PlatformError."""
+    if str(path)[:2].replace("\\", "/") == "//":  # looking at \\server\share makes Windows sign in to that server
         raise invalid("Network paths are not supported. Copy the files to this machine first.")
-    path = Path(text).expanduser()
+    path = Path(path)
     if not path.is_absolute():
         raise invalid("Give an absolute path.")
-    return path.resolve()
+    try:
+        path = path.resolve()
+        str(path).encode("utf-8")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise invalid("The path cannot be used: it is a loop of links, or its name is not valid text.") from exc
+    return path
+
+
+def normal_path(text: str) -> Path:
+    """The same for a path that a person typed, where ``~`` and variables have a meaning."""
+    try:
+        return real_path(Path(os.path.expandvars(text.strip())).expanduser())
+    except RuntimeError as exc:
+        raise invalid("There is no home directory of that name.") from exc
 
 
 def origin_of(url: str) -> tuple[str, str, int]:
@@ -138,15 +151,15 @@ class Scopes:
                 raise invalid(f"The expiry is not a time: {exc}.") from exc
             if expires_at <= ids.now():
                 raise invalid("The expiry is in the past.")
-        ident = ids.new_id("scp")
+        ident, note, options = ids.new_id("scp"), redact(note)[:500], redact_obj(options)
         with self.db.tx():
             self.db.execute("UPDATE scopes SET revoked_at = ? WHERE kind = ? AND target = ? AND revoked_at IS NULL", (ids.now(), kind, target))
             self.db.insert(
                 "scopes",
-                {"id": ident, "kind": kind, "target": target, "options": dumps(options), "note": note[:500],
+                {"id": ident, "kind": kind, "target": target, "options": dumps(options), "note": note,
                  "created_by": actor.name, "created_at": ids.now(), "expires_at": expires_at},
             )  # fmt: skip
-            self.audit.record(actor.name, "scope.create", target, kind=kind, options=options, expires_at=expires_at, note=note[:500])
+            self.audit.record(actor.name, "scope.create", target, kind=kind, options=options, expires_at=expires_at, note=note)
         return ident
 
     def revoke(self, ident: str, actor: Principal) -> None:
@@ -172,21 +185,27 @@ class Scopes:
 
     # -- decisions -------------------------------------------------------------------
 
+    def _of_this_user(self, target: Path) -> bool:
+        """Is *target* a file that a known client reads for this account? Such a file may itself be a link, into a dotfiles repository for example."""
+
+        def found(known: Path) -> Path | None:
+            try:
+                return real_path(known)
+            except PlatformError:
+                return None
+
+        trees = (tree for _, tree, name in known_trees(self.places) if os.path.normcase(name) == os.path.normcase(target.name))
+        return any(found(tree) in target.parents for tree in trees) or any(found(known) == target for _, known in known_files(self.places))
+
     def allows_path(self, kind: str, path: str | Path) -> bool:
-        target = normal_path(str(path))
-        for scope in self.active(kind):
-            if scope.target == THIS_USER:
-                files = [known for _, known in known_files(self.places)]
-                if target in {normal_path(str(f)) for f in files} or any(
-                    target.name == name and normal_path(str(tree)) in target.parents for _, tree, name in known_trees(self.places)
-                ):
-                    return True
-            elif target == Path(scope.target) or Path(scope.target) in target.parents:
-                return True
-        return False
+        target = real_path(path)
+        targets = {scope.target for scope in self.active(kind)}
+        if any(Path(allowed) in (target, *target.parents) for allowed in targets - {THIS_USER}):
+            return True
+        return THIS_USER in targets and self._of_this_user(target)
 
     def require_path(self, kind: str, path: str | Path) -> Path:
-        target = normal_path(str(path))
+        target = real_path(path)
         if not self.allows_path(kind, target):
             raise forbidden(f"{target} is outside every authorised {kind} scope.", code="scope", kind=kind, target=str(target))
         return target

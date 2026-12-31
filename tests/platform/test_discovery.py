@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -127,6 +128,14 @@ def test_a_directory_scope_finds_project_files_and_skips_dependencies(core, tmp_
     core.scopes.create("config", str(root), {}, core.admin)
     found = {(client.id, path.name) for client, path, _ in targets(core.inventory)}
     assert found == {("claude-code", ".mcp.json"), ("vscode", "mcp.json")}
+
+
+def test_a_typed_path_may_use_them(core, tmp_path, monkeypatch):
+    monkeypatch.setenv("WORK_FOR_TEST", str(tmp_path))
+    assert normal_path("$WORK_FOR_TEST/x") == (tmp_path / "x").resolve() and normal_path(" ~/x ") == (Path.home() / "x").resolve()
+    for bad in ("x", "", "~nobody-of-this-name/x", str(tmp_path / "a\0b"), str(tmp_path / "\udcff")):
+        with refused("invalid"):
+            core.scopes.create("config", bad, {}, core.admin)
 
 
 def test_network_paths_are_refused():
