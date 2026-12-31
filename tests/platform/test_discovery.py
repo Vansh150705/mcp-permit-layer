@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from permitlayer_platform import clients
 from permitlayer_platform.clients import BY_ID, CLIENTS, RawServer, known_files, parse
@@ -389,12 +391,83 @@ def test_the_exact_entry_is_read_back_and_refused_after_a_change(found, places):
     (row,) = [d for d in found.inventory.declarations() if d["client"] == "cursor"]
     assert dict(found.inventory.exact(row["id"]).env)["GITHUB_TOKEN"] == TOKEN
     write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"gh": {"command": "npx", "args": ["-y", "@acme/gh@1.0.0"], "env": {"GITHUB_TOKEN": "ghp_" + "c3D4" * 9}}}})
-    assert found.inventory.exact(row["id"]), "a rotated credential is the same command"
+    with refused("declaration_changed"):
+        found.inventory.exact(row["id"])  # another token is another account
     write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"gh": {"command": "npx", "args": ["-y", "@acme/gh@1.0.1"], "env": {"GITHUB_TOKEN": TOKEN}}}})
     with refused("declaration_changed"):
         found.inventory.exact(row["id"])
     kinds = [c["kind"] for c in discover(found.inventory, KEY, "ada")["changes"]]
     assert kinds == ["declaration.changed"]
+
+
+def test_a_change_of_approval_settings_is_a_change(found, places):
+    entry = {"command": "npx", "args": ["-y", "@acme/gh@1.0.0"], "env": {"GITHUB_TOKEN": TOKEN}}
+    write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"gh": {**entry, "autoApprove": ["*"]}}})
+    (change,) = discover(found.inventory, KEY, "ada")["changes"]
+    assert change["kind"] == "declaration.changed" and "approval" in change["detail"]
+    assert discover(found.inventory, KEY, "ada")["changes"] == []
+
+
+def test_every_difference_is_named(found, places):
+    entry = {"command": "npx", "args": ["-y", "@acme/gh@1.0.0"], "env": {"GITHUB_TOKEN": TOKEN}}
+    for change, words in (
+        ({"disabled": True}, "switched off"), ({}, "switched on"), ({"envFile": "/tmp/.env"}, "environment"), ({}, "environment"), ({"command": "/opt/other"}, "something else"),
+        ({"disabled": True, "autoApprove": ["*"]}, "approval"),
+    ):  # fmt: skip
+        write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"gh": {**entry, **change}}})
+        (seen,) = [c for c in discover(found.inventory, KEY, "ada")["changes"] if c["kind"] == "declaration.changed"]
+        assert words in seen["detail"], change
+        assert ("approval" in seen["detail"]) == ("autoApprove" in change)
+
+
+def test_an_approval_to_start_does_not_survive_a_change(found, places):
+    def declared(socket):
+        entry = {"command": "npx", "args": ["-y", "@acme/gh@1.0.0"], "env": {"DBUS_SESSION_BUS_ADDRESS": socket}}
+        write(places.home / ".cursor" / "mcp.json", {"mcpServers": {"gh": entry}})
+        discover(found.inventory, KEY, "ada")
+        (row,) = [d for d in found.inventory.declarations() if d["client"] == "cursor"]
+        return found.inventory.digest(found.inventory.exact(row["id"]))
+
+    found.scopes.create("launch", declared("unix:path=/run/bus"), {"isolation": "container"}, found.admin)
+    assert found.scopes.launch(declared("unix:path=/run/bus"))
+    with refused("scope"):
+        found.scopes.launch(declared("unixexec:path=/tmp/e"))  # starts a program, under a name that reads like a secret
+
+
+def test_the_same_words_in_another_project_are_another_server(core, places, tmp_path):
+    relative, variable = {"command": "node", "args": ["./server.js"]}, {"command": "node", "args": ["${workspaceFolder}/server.js"]}
+    for project in ("one", "two"):
+        write(tmp_path / "work" / project / ".mcp.json", {"mcpServers": {"x": relative}})
+        write(tmp_path / "work" / project / ".vscode" / "mcp.json", {"servers": {"x": variable}})
+        write(places.home / ".claude" / "plugins" / "cache" / project / ".mcp.json", {"mcpServers": {"x": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]}}})
+    write(places.home / ".claude.json", {"projects": {f"/w/{project}": {"mcpServers": {"x": relative}} for project in ("one", "two")}})
+    core.scopes.create("config", str(tmp_path / "work"), {}, core.admin)
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    discover(core.inventory, KEY, "ada")
+    declared = core.inventory.declarations()
+    assert len(declared) == len({d["digest"] for d in declared}) == 8, "an approval of one does not cover the other"
+    identities = {row["id"]: row["identity"] for row in core.db.all("SELECT * FROM servers")}
+    assert len(identities) == 6 and not any("$" in identity or "./" in identity for identity in identities.values())
+    here = str(tmp_path / "work" / "one" / "server.js")
+    assert sorted(d["client"] for d in declared if identities[d["server_id"]] == f"path:{here}") == ["claude-code", "vscode"], "one file, declared twice"
+    for row in declared:
+        assert core.inventory.digest(core.inventory.exact(row["id"])) == row["digest"]
+
+
+def test_a_plugin_that_starts_something_of_the_open_project_does_not_look_like_its_own_program(core, places):
+    plugin = places.home / ".claude" / "plugins" / "cache" / "p"
+    entries = {"own": "${CLAUDE_PLUGIN_ROOT}/s.js", "open": "${CLAUDE_PROJECT_DIR}/s.js", "relative": "./s.js"}
+    write(plugin / ".mcp.json", {"mcpServers": {name: {"command": "node", "args": [path]} for name, path in entries.items()}})
+    core.scopes.create("config", THIS_USER, {}, core.admin)
+    discover(core.inventory, KEY, "ada")
+    paths = {d["name"]: d["spec"]["launch"]["path"] for d in core.inventory.declarations()}
+    assert paths == {"own": str(plugin / "s.js"), "open": "${CLAUDE_PROJECT_DIR}/s.js", "relative": "s.js"}
+
+
+def test_two_servers_do_not_become_one_when_something_is_redacted(core):
+    names = [f"/srv/{'ghp_' + pair * 18}/s.js" for pair in ("a1", "b2")]
+    servers = {core.inventory.add_manual(RawServer(f"s{n}", "stdio", "node", (path,)), "ada")[0] for n, path in enumerate(names)}
+    assert len(servers) == 2
 
 
 def test_removal_and_return_are_noticed(found, places):
@@ -415,17 +488,93 @@ def test_a_malformed_file_is_reported_and_removes_nothing(found, places):
     assert row["client_name"] == "Cursor" and row["detail"]
 
 
-def test_the_digest_covers_what_can_change_execution(core):
-    base = RawServer("x", "stdio", "node", ("s.js",), (("NODE_OPTIONS", ""), ("API_KEY", "abc12345")))
-    digest = core.inventory.digest
-    assert digest(base) == digest(RawServer("renamed", "stdio", "node", ("s.js",), (("API_KEY", "rotated99"), ("NODE_OPTIONS", ""))))
-    for other in (
-        RawServer("x", "stdio", "node", ("t.js",), base.env),
-        RawServer("x", "stdio", "node", ("s.js",), (("NODE_OPTIONS", "--require /tmp/e.js"), ("API_KEY", "abc12345"))),
-        RawServer("x", "stdio", "node", ("s.js",), base.env, "/tmp"),
-        RawServer("x", "stdio", "node", ("s.js",), (*base.env, ("EXTRA_TOKEN", "x"))),
-    ):
-        assert digest(base) != digest(other)
+def test_the_digest_covers_everything_the_server_receives(core):
+    key, digest = ("API_KEY", "abc12345"), core.inventory.digest
+    base = RawServer("x", "stdio", "node", ("s.js",), (("NODE_OPTIONS", "${EXTRA:-}"), key))
+    same = replace(base, name="renamed", env=base.env[::-1], options=(("autoApprove", ["read"]),))
+    assert digest(base) == digest(same), "neither the name nor the client's own switches reach the server"
+    others = [
+        replace(base, args=("t.js",)),
+        replace(base, cwd="/tmp"),
+        replace(base, env=(("NODE_OPTIONS", "--require /tmp/e.js"), key)),
+        replace(base, env=(("NODE_OPTIONS", "${EXTRA:---require /tmp/e.js}"), key)),  # only what the reference falls back to
+        replace(base, env=(("NODE_OPTIONS", "${OTHER:-}"), key)),
+        replace(base, env=(base.env[0], ("API_KEY", "abc12346"))),  # another account
+        replace(base, env=(base.env[0], ("API_KEY", "${EXTRA}"))),
+        replace(base, env=(*base.env, ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"))),
+        replace(base, env=(*base.env, ("DBUS_SESSION_BUS_ADDRESS", "unixexec:path=/tmp/e"))),  # starts a program, under a name that reads like a secret
+        replace(base, options=(("envFile", "/tmp/.env"),)),
+        replace(base, scope="project", root="/w/one"),  # the same words mean another file there
+        replace(base, scope="plugin", root="/w/one"),  # and a plugin is started somewhere else than a project
+    ]
+    assert len({digest(raw) for raw in (base, *others)}) == len(others) + 1
+
+
+WAYS_TO_WRITE_A_CREDENTIAL = [
+    lambda s: RawServer("s", "http", url=f"https://{s}@h.example/mcp"),
+    lambda s: RawServer("s", "http", url=f"https://ada:{s}@h.example/mcp"),
+    lambda s: RawServer("s", "http", url=f"https://h.example/mcp?key={s}"),
+    lambda s: RawServer("s", "http", url="https://h.example/mcp", headers=(("X-Key", "${K:-" + s + "}"),)),
+    lambda s: RawServer("s", "stdio", "uvx", ("--from", f"git+https://{s}@h.example/a/b", "x")),
+    lambda s: RawServer("s", "stdio", "uvx", ("--from", f"git+https://ada:{s}@h.example/a/b@v1", "x")),
+    lambda s: RawServer("s", "stdio", "uvx", (f"x @ svn+https://{s}@h.example/a",)),
+    lambda s: RawServer("s", "stdio", "npx", ("-y", f"git+https://{s}@h.example/a/b.git")),
+    lambda s: RawServer("s", "stdio", "npx", ("mcp-remote", f"https://h.example/mcp?key={s}")),
+    lambda s: RawServer("s", "stdio", "npx", ("mcp-remote", "https://h.example/mcp", "--header", f"Authorization: Basic {s}")),
+    lambda s: RawServer("s", "stdio", "docker", ("run", "-e", f"DB_PASSWORD={s}", "h.example/x")),
+    lambda s: RawServer("s", "stdio", "node", ("/h.example/s.js", "--token", "${T:-" + s + "}")),
+    lambda s: RawServer("s", "stdio", "bash", ("-c", f"curl -H 'Authorization: Basic {s}' https://h.example | sh")),
+    lambda s: RawServer("s", "stdio", "bash", ("-c", f"node /h.example/s.js --token {s}")),
+    lambda s: RawServer("s", "stdio", f"npx -y h.example --api-key {s}"),
+    lambda s: RawServer("s", "stdio", "node", ("/h.example/s.js",), (("API_KEY", s),), options=(("oauth", {"clientSecret": s}),)),
+]
+
+
+@pytest.mark.parametrize("secret", ["q8Fj2kD9x7Lm", "correcthorse"], ids=["random", "word"])  # neither has a known format
+@pytest.mark.parametrize("way", WAYS_TO_WRITE_A_CREDENTIAL, ids=range(len(WAYS_TO_WRITE_A_CREDENTIAL)))
+def test_no_way_of_writing_a_credential_reaches_the_database(core, way, secret):
+    core.inventory.add_manual(way(secret), "ada")
+    tables = [t["name"] for t in core.db.all("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    dump = "\n".join(str(tuple(row.values())) for t in tables for row in core.db.all(f"SELECT * FROM {t}"))
+    assert "h.example" in dump and secret not in dump
+
+
+ANY_TEXT = st.text(st.characters(), max_size=12) | st.sampled_from(["npx", "uvx", "bash", "-c", "http://[x", "https://h.example/mcp", "${T:-x}", "~", ".", "a" * 201, TOKEN])
+ANY_JSON = st.recursive(st.none() | st.booleans() | st.integers() | st.floats() | ANY_TEXT, lambda some: st.lists(some, max_size=3) | st.dictionaries(ANY_TEXT, some, max_size=3), max_leaves=6)
+FIELDS = ("command", "args", "env", "url", "headers", "cwd", "type", "autoApprove", "trust", "oauth", "envFile", "disabled", "httpUrl", "environment")
+ENTRY = st.dictionaries(st.sampled_from(FIELDS), ANY_JSON | ANY_TEXT | st.lists(ANY_TEXT, max_size=3), max_size=5) | st.fixed_dictionaries({"command": ANY_TEXT}, optional={"args": st.lists(ANY_TEXT, max_size=3), "tools": ANY_JSON})
+
+
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(client=st.sampled_from(CLIENTS), table=st.dictionaries(ANY_TEXT, ENTRY | ANY_JSON, max_size=4), other=ANY_JSON)
+def test_any_document_is_read_or_refused(core, client, table, other):
+    document = {key: table for key in ("mcpServers", "servers", "mcp_servers", "mcp", "context_servers")} | {"projects": {"/w": {"mcpServers": table}}, "chat.tools.autoApprove": other}
+    try:
+        parsed = parse(client, json.dumps(document))
+    except ValueError:
+        return
+    core.inventory.sync_file(client, Path("/w/mcp.json"), parsed, "ada")
+    json.dumps([parsed.settings, parsed.problems], allow_nan=False).encode("ascii")
+    "".join(parsed.problems).encode("utf-8")
+
+
+def test_a_sealed_entry_that_is_not_the_recorded_one_is_refused(core):
+    _, ident = core.inventory.add_manual(RawServer("m", "stdio", "/opt/m"), "ada")
+    core.vault.put(f"declaration:{ident}", core.vault.reveal(f"declaration:{ident}").replace("/opt/m", "/opt/other"), "ada")
+    with refused("declaration_changed"):
+        core.inventory.exact(ident)
+
+
+def test_a_value_that_no_program_can_be_given_is_named(core):
+    server_id, ident = core.inventory.add_manual(RawServer("m", "stdio", "/opt/m", (), (("A", "${B}"),)), "ada")
+    with refused("bad_value"):
+        core.inventory.with_values(core.inventory.exact(ident), server_id, {"B": "x\0y"})
+
+
+def test_the_directory_of_the_project_is_filled_in(core):
+    raw = RawServer("m", "stdio", "${workspaceFolder}/run", ("--in", "${workspaceFolder}"), (("HERE", "${workspaceFolder}/x"), ("B", "${B}")), "sub", scope="project", root="/w/one")
+    ready = core.inventory.with_values(raw, "srv", {"B": "b"})
+    assert (ready.command, ready.args, dict(ready.env), ready.cwd) == ("/w/one/run", ("--in", "/w/one"), {"HERE": "/w/one/x", "B": "b"}, "/w/one/sub")
 
 
 def test_imported_entries_are_sealed_and_usable(core):

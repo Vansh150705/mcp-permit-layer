@@ -24,7 +24,7 @@ from permitlayer_platform.clients import Client, Parsed, RawServer
 from permitlayer_platform.commands import Launch, analyse, display_name, for_url
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, conflict, invalid, not_found
-from permitlayer_platform.redact import is_reference, is_secret_name, redact, redact_args, redact_obj
+from permitlayer_platform.redact import redact, redact_args, redact_command, redact_obj
 from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
@@ -47,8 +47,22 @@ class Change:
         return asdict(self)
 
 
+def without_values(text: str) -> str:
+    """*text* as it is when no variable that it names is set: each gives way to its own default, or to nothing."""
+    for _ in range(5):  # a default can name another variable
+        text, count = _VARIABLE.subn(lambda match: match[2] or "", text)
+        if not count:
+            break
+    return text
+
+
 def launch_of(raw: RawServer) -> Launch:
+    raw = raw.placed()
     return for_url(raw.url) if raw.url else analyse(raw.command or "", raw.args, raw.cwd)
+
+
+def _shown(text: str | None) -> str | None:
+    return redact_command(text) if text else None
 
 
 class Inventory:
@@ -62,34 +76,34 @@ class Inventory:
     # -- describing an entry ---------------------------------------------------------
 
     def digest(self, raw: RawServer) -> str:
-        """Identifies exactly what would run. Keyed, because arguments may hold a guessable secret.
+        """Identifies exactly what would run: everything in the entry that reaches the server, as it is written, and where it starts.
 
-        Credentials count by name only, so that rotating one does not need a
-        new approval; every other variable counts with its value, because
-        ``NODE_OPTIONS`` can change what runs as much as the command can.
+        Nothing is left out as harmless, because nobody can tell that from a
+        name or a value: a variable called ``…_ADDRESS`` can start a program. A
+        credential written into the entry therefore counts as well, and one
+        that is only referred to does not: what a reference stands for is not
+        known here. The digest is keyed, because a secret in it may be guessable.
         """
-
-        def value(name: str, text: str) -> str | None:
-            return None if is_secret_name(name) or is_reference(text) else text
-
         body = [
-            raw.transport, raw.command, list(raw.args), raw.cwd, raw.url,
-            sorted([name, value(name, text)] for name, text in raw.env), sorted([name.lower(), value(name, text)] for name, text in raw.headers),
+            raw.transport, raw.command, list(raw.args), raw.cwd, raw.scope, raw.root, raw.url, sorted(map(list, raw.env)),
+            sorted([name.lower(), text] for name, text in raw.headers), dict(raw.options).get("envFile"),
         ]  # fmt: skip
-        return hmac.new(self._key, dumps(body).encode("utf-8"), hashlib.sha256).hexdigest()
+        return self._keyed(dumps(body))
+
+    def _keyed(self, text: str) -> str:
+        return hmac.new(self._key, text.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def spec(self, raw: RawServer) -> dict[str, Any]:
         """What is stored about an entry: everything except secret values."""
         launch = launch_of(raw)
         args = redact_args(raw.args)
         return {
-            "transport": raw.transport, "command": redact(raw.command) if raw.command else None, "args": args, "cwd": raw.cwd,
-            "url": redact(raw.url) if raw.url else None, "env": raw.shapes(raw.env), "headers": raw.shapes(raw.headers),
-            "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args),
+            "transport": raw.transport, "command": _shown(raw.command), "args": args, "cwd": _shown(raw.cwd), "root": raw.root,
+            "url": _shown(raw.url), "env": raw.shapes(raw.env), "headers": raw.shapes(raw.headers),
+            "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args) or _shown(raw.command) != raw.command,
             "launch": {
-                "runner": launch.runner, "ecosystem": launch.ecosystem, "package": launch.package, "version": launch.version, "pinned": launch.pinned,
-                "origin": launch.origin, "path": launch.path, "url": redact(launch.url) if launch.url else None,
-                "shell": redact(launch.shell_text) if launch.shell_text else None,
+                "runner": launch.runner, "ecosystem": launch.ecosystem, "package": _shown(launch.package), "version": _shown(launch.version),
+                "pinned": launch.pinned, "origin": launch.origin, "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
             },
         }  # fmt: skip
 
@@ -97,7 +111,9 @@ class Inventory:
 
     def _server_for(self, raw: RawServer, actor: str) -> tuple[str, bool]:
         launch = launch_of(raw)
-        identity = redact(launch.identity)
+        identity = redact_command(launch.identity)
+        if identity != launch.identity:  # two servers that differ only in what was taken out stay two
+            identity += f" ~{self._keyed(launch.identity)[:12]}"
         moment = ids.now()
         row = self.db.one("SELECT id FROM servers WHERE identity = ?", (identity,))
         if row:
@@ -106,16 +122,16 @@ class Inventory:
         ident = ids.new_id("srv")
         self.db.insert(
             "servers",
-            {"id": ident, "identity": identity, "name": raw.name or display_name(launch), "transport": "http" if launch.url else raw.transport,
-             "status": "unreviewed", "package": launch.package, "source_path": launch.path, "first_seen_at": moment, "last_seen_at": moment,
-             "created_by": actor},
+            {"id": ident, "identity": identity, "name": raw.name or redact_command(display_name(launch)), "transport": "http" if launch.url else raw.transport,
+             "status": "unreviewed", "package": _shown(launch.package), "source_path": _shown(launch.path), "first_seen_at": moment,
+             "last_seen_at": moment, "created_by": actor},
         )  # fmt: skip
         return ident, True
 
     def declare(self, client: str, path: str, raw: RawServer, actor: str) -> tuple[str, str, list[Change]]:
         """Record one entry. Returns the server, the declaration and what changed."""
         moment, project = ids.now(), raw.project or ""
-        digest, spec = self.digest(raw), dumps(self.spec(raw))
+        digest, spec = self.digest(raw), self.spec(raw)
         changes: list[Change] = []
         with self.db.tx():
             server_id, added = self._server_for(raw, actor)
@@ -128,7 +144,7 @@ class Inventory:
                 self.db.insert(
                     "declarations",
                     {"id": ident, "server_id": server_id, "client": client, "scope": raw.scope, "path": path, "project": project, "name": raw.name,
-                     "digest": digest, "spec": spec, "enabled": int(raw.enabled), "first_seen_at": moment, "last_seen_at": moment},
+                     "digest": digest, "spec": dumps(spec), "enabled": int(raw.enabled), "first_seen_at": moment, "last_seen_at": moment},
                 )  # fmt: skip
                 if not added:
                     changes.append(Change("declaration.added", server_id, name, client, path))
@@ -136,14 +152,31 @@ class Inventory:
                 ident = row["id"]
                 if row["gone_at"]:
                     changes.append(Change("declaration.returned", server_id, name, client, path))
-                elif row["digest"] != digest:
-                    moved = row["server_id"] != server_id
-                    changes.append(Change("declaration.changed", server_id, name, client, path, "it starts something else now" if moved else "its command, address or environment changed"))
+                elif detail := self._differences(row, server_id, digest, spec, raw.enabled):
+                    changes.append(Change("declaration.changed", server_id, name, client, path, detail))
                 self.db.update(
                     "declarations", {"id": ident},
-                    {"server_id": server_id, "digest": digest, "spec": spec, "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": raw.scope},
+                    {"server_id": server_id, "digest": digest, "spec": dumps(spec), "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": raw.scope},
                 )  # fmt: skip
         return server_id, ident, changes
+
+    @staticmethod
+    def _differences(row: dict[str, Any], server_id: str, digest: str, spec: dict[str, Any], enabled: bool) -> str:
+        """What changed in an entry since it was last seen, in words."""
+
+        def switches(spec: dict[str, Any]) -> dict[str, Any]:
+            return {name: value for name, value in spec["options"].items() if name != "envFile"}
+
+        found = []
+        if row["server_id"] != server_id:
+            found.append("it starts something else now")
+        elif row["digest"] != digest:
+            found.append("its command, address or environment changed")
+        if switches(loads(row["spec"])) != switches(spec):
+            found.append("its approval or tool settings changed")
+        if bool(row["enabled"]) != enabled:
+            found.append(f"it was switched {'on' if enabled else 'off'}")
+        return "; ".join(found)
 
     def sync_file(self, client: Client, path: Path, parsed: Parsed, actor: str) -> list[Change]:
         """Record everything one file declares, and close what it no longer does."""
@@ -251,7 +284,8 @@ class Inventory:
         row = self.declaration(ident)
         if row["scope"] == "manual":
             stored = loads(self.vault.reveal(f"declaration:{ident}"))
-            return RawServer(**{**stored, **{k: tuple(map(tuple, stored[k])) for k in ("env", "headers", "options")}, "args": tuple(stored["args"])})
+            raw = RawServer(**{**stored, **{k: tuple(map(tuple, stored[k])) for k in ("env", "headers", "options")}, "args": tuple(stored["args"])})
+            return self._recorded(raw, row)
         path = Path(row["path"])
         state, text = read_config(self.scopes.require_path("config", path))
         if text is None:
@@ -262,10 +296,13 @@ class Inventory:
             raise conflict(f"{path} can no longer be read: {exc}.", code="declaration_changed") from exc
         for raw in parsed.servers:
             if raw.name == row["name"] and (raw.project or "") == row["project"]:
-                if self.digest(raw) != row["digest"]:
-                    raise conflict("The entry changed since it was recorded. Run discovery again and review the change.", code="declaration_changed")
-                return raw
+                return self._recorded(raw, row)
         raise conflict("The entry is no longer in its file. Run discovery again.", code="declaration_changed")
+
+    def _recorded(self, raw: RawServer, row: dict[str, Any]) -> RawServer:
+        if not hmac.compare_digest(self.digest(raw), row["digest"]):
+            raise conflict("The entry changed since it was recorded. Run discovery again and review the change.", code="declaration_changed")
+        return raw
 
     def with_values(self, raw: RawServer, server_id: str, env: Mapping[str, str] | None = None) -> RawServer:
         """*raw* with references resolved from values set for this server, then from the environment.
@@ -290,6 +327,7 @@ class Inventory:
 
             return _VARIABLE.sub(one, text)
 
+        raw = raw.placed()
         pairs = {k: tuple((name, resolve(value)) for name, value in getattr(raw, k)) for k in ("env", "headers")}
         given = {name.lower() for name, _ in raw.headers}
         if raw.url:
@@ -297,7 +335,10 @@ class Inventory:
                 prefix = f"header:{server_id}:"
                 if entry["name"].startswith(prefix) and entry["name"][len(prefix) :].lower() not in given:
                     pairs["headers"] += ((entry["name"][len(prefix) :], self.vault.reveal(entry["name"])),)
-        result = replace(raw, args=tuple(resolve(a) for a in raw.args), url=resolve(raw.url) if raw.url else None, **pairs)
+        try:
+            result = replace(raw, args=tuple(resolve(a) for a in raw.args), url=resolve(raw.url) if raw.url else None, **pairs)
+        except ValueError as exc:
+            raise PlatformError("bad_value", f"A value set for this server cannot be used: {exc}.", status=409) from exc
         if missing:
             names = sorted(set(missing))
             raise PlatformError("missing_value", f"No value is set for {', '.join(names)}.", status=409, detail={"names": names})
