@@ -67,19 +67,43 @@ become a command, a path, a query or an instruction to the platform.
 
 | Boundary | Rule |
 |---|---|
-| Reading local files | Only inside a `config` or `source` scope that a person created. The `config` scope `@this-user` covers the known client configuration files of the account that runs the platform, and nothing else. The list of files is shown before the first read |
-| Launching a server | Refused by default. Needs a `launch` scope bound to a keyed digest of the exact entry: transport, command, arguments, directory, URL, variables and headers. Credentials and references count by name only, so rotating one needs no new scope; every other value counts in full, because a variable such as `NODE_OPTIONS` can change what runs. A changed entry needs a new scope. A container is used when a runtime exists; running on the host has to be chosen explicitly |
+| Reading local files | Only inside a `config` or `source` scope that a person created. The `config` scope `@this-user` covers the known client configuration files of the account that runs the platform, and nothing else. The list of files is shown before the first read. A search does not follow links or junctions, and says so when it ends early; only a client's own known file may be a link. Network paths are refused |
+| Launching a server | Refused by default. Needs a `launch` scope bound to a keyed digest of the exact entry: transport, command, arguments, directory, URL, variables, headers, the client's `envFile`, and the project or plugin the entry belongs to. Everything counts as it is written, whatever it is called, because neither a name nor a value shows that it is harmless: `NODE_OPTIONS` and `DBUS_SESSION_BUS_ADDRESS` can both start a program. A changed entry needs a new scope, and so does a credential that is written into the entry and rotated; one given by reference does not. **Not covered:** what a reference stands for at the moment of the start, and the content of the files the command names. A container is used when a runtime exists; running on the host has to be chosen explicitly |
 | Contacting an endpoint | Needs a `network` scope for that origin. Addresses are resolved once, checked, and connected to by address; link-local and metadata ranges are always refused, private ranges need the scope to say so; redirects are not followed |
 | Active tests (anything beyond listing) | Need the scope's `active` flag. Tools are never called unless named in the assessment |
 | Secrets in configurations | Values found in a client's file are never stored. The platform keeps the variable name, how the value is given and what kind of secret it looks like. A value needed to connect is read again from the file, in memory, and refused if the entry has changed. An entry added by hand or imported has no file to go back to, so its exact form is sealed in the vault |
 | Secrets the platform must keep | AES-256-GCM in the vault table; the key is outside the database, wrapped with DPAPI on Windows and mode 0600 elsewhere |
-| Everything written to logs, events, evidence and reports | Passes the redactor first |
+| Everything written to logs, events, evidence and reports | Passes the redactor first, and is shortened only afterwards |
+| The audit trail | Append-only: an HMAC chain whose key is outside the database. A row that was changed, removed, added or moved fails verification for good, and so does a trail whose end was cut off or that was emptied. **Not noticed:** an older copy of the whole database in place of the current one, and anything done by someone who holds the key |
+| API tokens | Belong to the person who created them and never carry more rights than that person has now. They end when the account is disabled or gets a new password. A token cannot create another one |
 | The API | Loopback by default. Session cookie (HttpOnly, SameSite=Strict) and a CSRF header, or a bearer token; `Host` and `Origin` are checked against DNS rebinding; every route declares the permission it needs |
 | AI providers | Off by default. Each kind of data (tool metadata, findings, source) is allowed separately; the redactor runs before anything is sent |
 
 Roles: **viewer** reads; **analyst** also runs assessments and triages
 findings; **operator** also decides approvals and manages agents and grants;
 **admin** also manages scopes, policies in force, users and settings.
+
+## Servers and declarations
+
+A server is what an entry starts or where it is: `npm:name`, `pypi:name`,
+`oci:image`, `url:https://…`, `path:/directory/server.py`. The same package in
+three clients is one server with three declarations, and reviewing it once is
+enough.
+
+* A program that runs whatever its arguments say (`bash -c`, `node -e`,
+  `docker compose`, `ssh`) says nothing about the server. Its identity
+  includes a digest of the directory and the redacted arguments, so a review
+  of one script never covers the next.
+* A relative path, `${workspaceFolder}` and `${CLAUDE_PLUGIN_ROOT}` mean a
+  different file in every project. They are resolved against the project or
+  plugin the entry belongs to. A plugin that starts something of the project
+  that happens to be open keeps the reference, because no fixed file is meant.
+* Where redaction would make two servers look alike, a keyed digest keeps
+  them apart.
+
+What an entry says is compared with the last look: whether it starts something
+else, whether its command, address or environment changed, whether its approval
+or tool settings changed, and whether it was switched on or off.
 
 ## Findings
 
@@ -225,7 +249,7 @@ Labels: **tested** (implemented, with automated tests), **partial**,
 | Enforcement verification (PermitCheck) | tested | unchanged; see `docs/STATUS.md` |
 | Storage, redaction, vault, audit chain | tested | `db`, `redact`, `vault`, `keys`, `audit` |
 | Accounts, roles, API tokens | tested | no HTTP API uses them yet |
-| Authorisation scopes | tested | link handling is tested on POSIX only |
+| Authorisation scopes | tested | symbolic links are tested on POSIX only, junctions on Windows only |
 | Jobs, findings, rule registry, assessments | tested | |
 | Discovery and inventory | tested | 16 clients and a generic format; Codex, OpenCode, Zed, Cline, Roo Code and LM Studio locations are not checked against their documentation |
 | Launch configuration engine | tested | 18 rules, each with a vulnerable and a safe example or a scenario |
