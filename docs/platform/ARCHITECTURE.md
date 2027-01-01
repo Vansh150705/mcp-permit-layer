@@ -69,6 +69,8 @@ become a command, a path, a query or an instruction to the platform.
 |---|---|
 | Reading local files | Only inside a `config` or `source` scope that a person created. The `config` scope `@this-user` covers the known client configuration files of the account that runs the platform, and nothing else. The list of files is shown before the first read. A search does not follow links or junctions, and says so when it ends early; only a client's own known file may be a link. Network paths are refused |
 | Launching a server | Refused by default. Needs a `launch` scope bound to a keyed digest of the exact entry: transport, command, arguments, directory, URL, variables, headers, the client's `envFile`, and the project or plugin the entry belongs to. Everything counts as it is written, whatever it is called, because neither a name nor a value shows that it is harmless: `NODE_OPTIONS` and `DBUS_SESSION_BUS_ADDRESS` can both start a program. A changed entry needs a new scope, and so does a credential that is written into the entry and rotated; one given by reference does not. **Not covered:** what a reference stands for at the moment of the start, and the content of the files the command names. A container is used when a runtime exists; running on the host has to be chosen explicitly |
+| Approving a server | An approval names the entries that were looked at, by digest, and covers those only. A server that has another entry, or whose entry changed, is listed as `changed` until someone looks again |
+| Reading an address | One reader serves scopes, identities and checks. An address that programs read in different ways is refused: a backslash, missing slashes, a blank or control character, an unusual character in the host, or a `..` step in the path, encoded or not |
 | Contacting an endpoint | Needs a `network` scope for that origin. Addresses are resolved once, checked, and connected to by address; link-local and metadata ranges are always refused, private ranges need the scope to say so; redirects are not followed |
 | Active tests (anything beyond listing) | Need the scope's `active` flag. Tools are never called unless named in the assessment |
 | Secrets in configurations | Values found in a client's file are never stored. The platform keeps the variable name, how the value is given and what kind of secret it looks like. A value needed to connect is read again from the file, in memory, and refused if the entry has changed. An entry added by hand or imported has no file to go back to, so its exact form is sealed in the vault |
@@ -87,9 +89,18 @@ findings; **operator** also decides approvals and manages agents and grants;
 
 A server is what an entry starts or where it is: `npm:name`, `pypi:name`,
 `oci:image`, `url:https://…`, `path:/directory/server.py`. The same package in
-three clients is one server with three declarations, and reviewing it once is
-enough.
+three clients is one server with three declarations. The identity only groups
+entries and proves nothing about them; that is why an approval covers entries
+and not identities.
 
+* A command is read with the option tables of the program that it starts
+  (`programs.py`). A package, file or address is named only if every word in
+  front of it was understood. Otherwise the identity is the program and a
+  digest of the whole entry, and the check `launch/unclear-command` names the
+  word. Naming the wrong package would be worse than naming none.
+* Packages that are installed along with the server, and registries or files
+  that decide where it comes from, are part of the identity:
+  `pypi:name+other from https://registry.example`.
 * A program that runs whatever its arguments say (`bash -c`, `node -e`,
   `docker compose`, `ssh`) says nothing about the server. Its identity
   includes a digest of the directory and the redacted arguments, so a review
@@ -252,7 +263,8 @@ Labels: **tested** (implemented, with automated tests), **partial**,
 | Authorisation scopes | tested | symbolic links are tested on POSIX only, junctions on Windows only |
 | Jobs, findings, rule registry, assessments | tested | |
 | Discovery and inventory | tested | 16 clients and a generic format; Codex, OpenCode, Zed, Cline, Roo Code and LM Studio locations are not checked against their documentation |
-| Launch configuration engine | tested | 18 rules, each with a vulnerable and a safe example or a scenario |
+| Launch configuration engine | tested | 20 rules, each with a vulnerable and a safe example or a scenario |
+| Reading of start commands | tested | compared on random command lines with npm's own code, Python, Node, PHP, bash, env and nice, and with the built-in help of uv and pipx; the option tables of all other programs come from their documentation only |
 | Source analysis (Python, JavaScript, TypeScript) | partial | the data-flow analysis is tested; no engine reports its results as findings yet |
 | Secrets and supply-chain engines | planned | |
 | MCP client, surface, protocol and identity engines | planned | |
