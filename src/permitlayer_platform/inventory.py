@@ -6,6 +6,11 @@ three declarations. A declaration keeps the shape of its environment and
 headers, not their values; the exact entry is read again from its file, or
 opened from the vault for one that was entered by hand, when a connection needs
 it.
+
+An identity groups entries and proves nothing about them: an argument or a
+variable can make one of them run other code. So an approval covers the entries
+that were reviewed, each by its digest. A server with any other entry counts as
+``changed`` until that one is reviewed too.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from permitlayer_platform.redact import redact, redact_args, redact_command, red
 from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
-STATUSES = ("unreviewed", "approved", "blocked", "retired")
+STATUSES = ("unreviewed", "approved", "blocked", "retired")  # and "changed", which nobody sets: approved, but not every entry
 _VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%")
 
 
@@ -63,6 +68,15 @@ def launch_of(raw: RawServer) -> Launch:
 
 def _shown(text: str | None) -> str | None:
     return redact_command(text) if text else None
+
+
+_DECLARATIONS = (
+    "SELECT d.*, a.digest IS NOT NULL AS approved FROM declarations d LEFT JOIN server_approvals a ON a.server_id = d.server_id AND a.digest = d.digest"
+)
+
+
+def _declaration(row: dict[str, Any]) -> dict[str, Any]:
+    return {**row, "spec": loads(row["spec"]), "enabled": bool(row["enabled"]), "approved": bool(row["approved"])}
 
 
 class Inventory:
@@ -226,13 +240,21 @@ class Inventory:
 
     # -- decisions about servers -----------------------------------------------------
 
-    def set_status(self, server_id: str, status: str, actor: str, note: str = "") -> None:
+    def set_status(self, server_id: str, status: str, actor: str, note: str = "", *, entries: Collection[str] = ()) -> None:
+        """Record a decision. An approval names the *entries* that were looked at, by digest, and covers only those."""
         if status not in STATUSES:
             raise invalid(f"Unknown status {status!r}.")
+        if bool(entries) != (status == "approved"):
+            raise invalid("An approval names the entries that were reviewed." if status == "approved" else "Only an approval names entries.")
         with self.db.tx():
-            row = self.require(server_id)
+            row, entries = self.require(server_id), sorted(set(entries))
+            if not {d["digest"] for d in self.declarations(server_id)}.issuperset(entries):
+                raise conflict("An entry changed since it was reviewed. Look at the server again.", code="declaration_changed")
+            self.db.execute("DELETE FROM server_approvals WHERE server_id = ?", (server_id,))
+            for digest in entries:
+                self.db.insert("server_approvals", {"server_id": server_id, "digest": digest})
             self.db.update("servers", {"id": server_id}, {"status": status, "reviewed_by": actor, "reviewed_at": ids.now()})
-            self.audit.record(actor, "inventory.status", server_id, name=row["name"], was=row["status"], now=status, note=note)
+            self.audit.record(actor, "inventory.status", server_id, name=row["name"], was=row["status"], now=status, entries=entries, note=note)
 
     def describe(self, server_id: str, actor: str, *, name: str | None = None, owner: str | None = None, notes: str | None = None, tags: list[str] | None = None) -> None:
         changes = {k: redact(v.strip())[:2000] for k, v in {"name": name, "owner": owner, "notes": notes}.items() if v is not None}
@@ -262,20 +284,21 @@ class Inventory:
         row = self.db.one("SELECT * FROM servers WHERE id = ?", (server_id,))
         if row is None:
             raise not_found("server", server_id)
-        return {**row, "tags": loads(row["tags"])}
+        changed = row["status"] == "approved" and not all(d["approved"] for d in self.declarations(server_id))
+        return {**row, "status": "changed" if changed else row["status"], "tags": loads(row["tags"])}
 
     def declarations(self, server_id: str | None = None, *, gone: bool = False) -> list[dict[str, Any]]:
         rows = self.db.all(
-            "SELECT * FROM declarations WHERE (? IS NULL OR server_id = ?) AND (? = 1 OR gone_at IS NULL) ORDER BY client, path, name",
+            f"{_DECLARATIONS} WHERE (? IS NULL OR d.server_id = ?) AND (? = 1 OR d.gone_at IS NULL) ORDER BY d.client, d.path, d.name",
             (server_id, server_id, int(gone)),
         )
-        return [{**row, "spec": loads(row["spec"]), "enabled": bool(row["enabled"])} for row in rows]
+        return list(map(_declaration, rows))
 
     def declaration(self, ident: str) -> dict[str, Any]:
-        row = self.db.one("SELECT * FROM declarations WHERE id = ?", (ident,))
+        row = self.db.one(f"{_DECLARATIONS} WHERE d.id = ?", (ident,))
         if row is None:
             raise not_found("declaration", ident)
-        return {**row, "spec": loads(row["spec"]), "enabled": bool(row["enabled"])}
+        return _declaration(row)
 
     # -- the exact entry, for a connection -------------------------------------------
 

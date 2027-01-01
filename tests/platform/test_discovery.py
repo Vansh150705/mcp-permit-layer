@@ -7,6 +7,7 @@ import os
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -602,11 +603,71 @@ def test_references_are_resolved_only_by_name(core):
     assert dict(core.inventory.with_values(raw, server_id, {"W_TOKEN": "t1"}).headers) == {"Authorization": "Bearer t2", "X-Region": "eu", "X-Extra": "e"}
 
 
+@pytest.fixture
+def review(found, places):
+    """One server and what becomes of its approval while the file that declares it changes."""
+    inventory, file = found.inventory, places.home / ".cursor" / "mcp.json"
+    write(places.config / "Claude" / "claude_desktop_config.json", {"mcpServers": {}})
+
+    def declare(**entries):
+        write(file, {"mcpServers": {name: {"command": "npx", "args": ["-y", "@acme/gh@1.0.0", *args]} for name, args in entries.items()}})
+        discover(inventory, KEY, "ada")
+        return {d["name"]: d["digest"] for d in inventory.declarations(server)}
+
+    def approve(*digests):
+        inventory.set_status(server, "approved", "ada", entries=digests)
+
+    def state():
+        return inventory.require(server)["status"], {d["name"] for d in inventory.declarations(server) if d["approved"]}
+
+    server = found.db.value("SELECT id FROM servers WHERE identity = 'npm:@acme/gh'")
+    return SimpleNamespace(server=server, declare=declare, approve=approve, state=state, set=lambda *args, **more: inventory.set_status(server, *args, **more))
+
+
+def test_an_approval_covers_the_entries_that_were_reviewed_and_no_other(review):
+    review.approve(*review.declare(gh=["/srv/data"]).values())
+    assert review.state() == ("approved", {"gh"})
+    review.declare(gh=["/srv/data"], other=["/"])
+    assert review.state() == ("changed", {"gh"}), "the same package, now with the whole drive"
+    review.declare(gh=["/"])
+    assert review.state() == ("changed", set())
+    review.declare(gh=["/srv/data"])
+    assert review.state() == ("approved", {"gh"}), "what was approved is back"
+
+
+def test_entries_are_approved_as_they_were_seen(review):
+    seen = review.declare(gh=["/srv/data"], other=["/srv/more"])
+    review.approve(seen["gh"])
+    assert review.state() == ("changed", {"gh"}), "one of two was looked at"
+    review.declare(gh=["/"], other=["/srv/more"])
+    with refused("declaration_changed"):
+        review.approve(*seen.values())  # it changed between the look and the decision
+    with refused("invalid"):
+        review.set("approved", "ada")
+    with refused("invalid"):
+        review.set("blocked", "ada", entries=[seen["other"]])
+    with refused("invalid"):
+        review.set("changed", "ada")
+    assert review.state() == ("changed", set())
+
+
+def test_a_later_decision_replaces_an_approval(review):
+    one = review.declare(gh=["/srv/data"])
+    review.approve(*one.values())
+    review.set("blocked", "ada")
+    two = review.declare(gh=["/srv/data"], other=["/srv/more"])
+    assert review.state() == ("blocked", set()), "a new entry does not lift a block"
+    review.approve(two["other"])
+    assert review.state() == ("changed", {"other"}), "what was approved before the block is not approved again"
+
+
 def test_status_changes_are_audited_and_declared_servers_stay(found):
     server = found.db.one("SELECT * FROM servers")
-    found.inventory.set_status(server["id"], "approved", "ada", "reviewed")
+    digests = sorted(d["digest"] for d in found.inventory.declarations(server["id"]))
+    found.inventory.set_status(server["id"], "approved", "ada", "reviewed", entries=digests)
     assert found.inventory.require(server["id"])["status"] == "approved"
-    assert found.audit.page(action="inventory.status")[0]["detail"]["now"] == "approved"
+    detail = found.audit.page(action="inventory.status")[0]["detail"]
+    assert (detail["was"], detail["now"], detail["entries"]) == ("unreviewed", "approved", digests)
     with refused("still_declared"):
         found.inventory.delete(server["id"], "ada")
     manual, _ = found.inventory.add_manual(RawServer("m", "stdio", "/opt/m"), "ada")
