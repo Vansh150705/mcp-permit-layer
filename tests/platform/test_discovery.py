@@ -589,6 +589,12 @@ def test_imported_entries_are_sealed_and_usable(core):
             core.inventory.import_document(BY_ID["cursor"], text, "x", "ada")
 
 
+def test_encoded_characters_are_no_references(core):
+    url = "https://h.example/caf%C3%A9/%AB%CD%EF/mcp"
+    assert core.inventory.with_values(RawServer("x", "http", url=url), "srv", {}).url == url
+    assert core.inventory.with_values(RawServer("x", "http", url="https://%C3PO%/%C3%A9"), "srv", {"C3PO": "h.example"}).url == "https://h.example/%C3%A9"
+
+
 def test_references_are_resolved_only_by_name(core):
     server_id, ident = core.inventory.add_manual(
         RawServer("w", "http", url="https://x.example/mcp", headers=(("Authorization", "Bearer ${W_TOKEN}"), ("X-Region", "${REGION:-eu}"))), "ada"

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Collection, Mapping
 
 from permitlayer_platform import clients, ids
+from permitlayer_platform.addresses import PERCENT_NAME
 from permitlayer_platform.audit import AuditTrail
 from permitlayer_platform.clients import Client, Parsed, RawServer
 from permitlayer_platform.commands import Launch, analyse, display_name, for_url
@@ -34,7 +35,7 @@ from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
 STATUSES = ("unreviewed", "approved", "blocked", "retired")  # and "changed", which nobody sets: approved, but not every entry
-_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%")
+_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|" + PERCENT_NAME)
 
 
 @dataclass(frozen=True)
