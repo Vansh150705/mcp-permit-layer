@@ -35,7 +35,7 @@ from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
 STATUSES = ("unreviewed", "approved", "blocked", "retired")  # and "changed", which nobody sets: approved, but not every entry
-_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]{0,2000}))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|" + PERCENT_NAME)
+_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]{0,2000}))?\}|\$\{input:([^}]{1,200})\}|\$([A-Za-z_][A-Za-z0-9_]*)|" + PERCENT_NAME)
 
 
 @dataclass(frozen=True)

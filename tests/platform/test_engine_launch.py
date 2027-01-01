@@ -102,7 +102,7 @@ def test_what_counts_as_an_unencrypted_connection(check, url, confidence):
     assert [f.confidence or "confirmed" for f in check(remote(url)) if f.rule == launch.PLAINTEXT] == ([confidence] if confidence else [])
 
 
-@pytest.mark.parametrize("unit", ["${A:-", "${A:-}", "%A%", "[redacted", "[redacted]", "a@", "http://"])
+@pytest.mark.parametrize("unit", ["${input:", "${A:-", "${A:-}", "%A%", "[redacted", "[redacted]", "a@", "http://"])
 def test_a_long_address_does_not_take_quadratic_time(unit):
     assert growth(lambda text: launch._unencrypted(f"http://{text}"), "", unit) < 8
 
