@@ -16,8 +16,13 @@ All notable changes to this project. The format follows
     a generic format. Files are read only inside a scope that a person
     created, nothing is launched, and credentials found in them are not stored.
     An approval to launch is bound to the exact entry and the project or
-    plugin it belongs to.
-  - 18 checks of how a server is launched: unpinned packages, download-and-run
+    plugin it belongs to, and the approval of a server covers the reviewed
+    entries only.
+  - A reader for the commands of about 40 programs that names the package, file
+    or address a server comes from, and says so when a command can be read in
+    more than one way.
+  - 20 checks of how a server is launched: unpinned packages, other package
+    sources, code that is loaded before the server's own, download-and-run
     commands, exposed credentials, container settings that give up isolation,
     and entries that differ between clients.
   - Data-flow analysis of server source in Python, JavaScript and TypeScript,
