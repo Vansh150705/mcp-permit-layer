@@ -20,7 +20,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 MAX_SCAN = 4 * 1024 * 1024
 _MARGIN = 16 * 1024  # longer than any match, so a secret that begins before a cut is seen whole
@@ -240,13 +240,13 @@ _PARAMETER_NAMES = ("key", "sig", "code", "jwt", "hmac")  # beyond what ``is_sec
 _USER_IN_ADDRESS = re.compile(r"://[^/\\?#@\s]+@")
 
 
-def _decoded(text: str) -> str:
-    """*text* with its percent signs resolved, also where those were encoded again."""
+def _decodings(text: str) -> Iterator[str]:
+    """*text* with its percent signs resolved, once and again. Each step counts: the next one can turn a part of a password into a "/"."""
     for _ in range(4):
         text, before = urllib.parse.unquote(text), text
         if text == before:
-            break
-    return text
+            return
+        yield text
 
 
 def _redact_address(url: str) -> str:
@@ -272,7 +272,8 @@ def _redact_address(url: str) -> str:
     if _own(password) and not is_placeholder(password):
         password = hide(password)
     behind = path + query
-    if len(_USER_IN_ADDRESS.findall(_decoded(behind))) > len(_USER_IN_ADDRESS.findall(behind)):  # another address, encoded
+    plain = len(_USER_IN_ADDRESS.findall(behind))
+    if any(len(_USER_IN_ADDRESS.findall(text)) > plain for text in _decodings(behind)):  # another address, encoded
         return f"{scheme}://{name}{colon}{password}{at}{host}{behind[0]}{hide(behind[1:])}"
     path = re.sub(r"[^/]{24,}", lambda m: hide(m[0]) if is_generated(urllib.parse.unquote(m[0])) else m[0], path)
     return f"{scheme}://{name}{colon}{password}{at}{host}{path}{_PARAMETER.sub(parameter, query)}"
@@ -342,6 +343,9 @@ _NAMED = re.compile(r"(-{0,2}[A-Za-z_][\w.-]{0,80})(=|:\s{1,4})(\S.*)\Z", re.DOT
 _FLAG = re.compile(r"-{1,2}([A-Za-z_][\w.-]*)")
 _TAKES_COMMAND = re.compile(r"(?i)-[a-z]{0,6}c|/[ck]|-s|--?(?:command|call|stdio|exec|split-string)")  # bash -lc, cmd /c, env -S, npx --call
 _ADDRESS_INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]+")
+_ADDRESS_WORD = re.compile(  # with a character that ends the one above; also X=https://… and ${X:-https://…}
+    r"(?i)(?<!\S)((?:[^\s:/]*=)?(?:\$\{[^\s{}/]{1,200}?:-)*)([a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]*[\"'`<>|;]\S*)"
+)
 _OPTION_INSIDE = re.compile(r"(?<![\w-])(--?(?P<name>[A-Za-z][\w.-]{0,80})(?:[ \t]{1,4}|=)[\"']?)(?P<value>[^\s\"'`;|&<>-][^\s\"'`;|&<>]*)")
 _HEADER_INSIDE = re.compile(
     r"(?i)((?:[\"'](?:proxy-)?authorization\s{0,4}[:=]\s{0,4}(?:[a-z][a-z0-9-]{1,30}[ \t]{1,4})?|(?<![\"'\w-])(?:proxy-)?authorization[:=]))(?P<value>[^\s\"'`;,<>{}()\[\]$|&]+)"
@@ -378,9 +382,11 @@ def _redact_arg(arg: str, previous: str) -> str:
     flag = _FLAG.fullmatch(previous)
     if flag and is_secret_name(flag[1]) and not arg.startswith("-"):
         return _judged(flag[1], arg)
-    match = _NAMED.match(arg)
-    if match is None or _TAKES_COMMAND.fullmatch(previous):  # in "TOKEN=x server" the value ends at the blank
+    if _TAKES_COMMAND.fullmatch(previous):  # in "TOKEN=x server" the value ends at the blank
         return redact_command(arg)
+    match = _NAMED.match(arg)
+    if match is None:
+        return _redact_words(arg)
     name, mark, value = match.groups()
     if is_secret_name(name.lstrip("-")):  # anywhere else it is all that follows, blanks included
         if mark == "=" and (first := re.match(r"(\S+)\s", value)) and _REFERENCE.match(first[1]):  # TOKEN=$TOKEN server
@@ -388,4 +394,9 @@ def _redact_arg(arg: str, previous: str) -> str:
         return name + mark + _judged(name.lstrip("-"), value)
     if name.startswith("-") and mark == "=" and not value.startswith("-"):  # --env=NAME=value
         return f"{name}={_redact_arg(value, name)}"
-    return redact_command(arg)
+    return _redact_words(arg)
+
+
+def _redact_words(text: str) -> str:
+    """A text that no shell takes apart. There a quotation mark is a part of an address and does not end it."""
+    return redact_command(_ADDRESS_WORD.sub(lambda word: word[1] + _redact_address(word[2]), text))
