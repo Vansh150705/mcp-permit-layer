@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from itertools import zip_longest
-from typing import Any, Iterable
+from typing import Any
 
 from permitlayer_platform import addresses
+from permitlayer_platform.clients import RawServer
 from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
 from permitlayer_platform.findings import Finding, fact
-from permitlayer_platform.inventory import without_values
+from permitlayer_platform.inventory import launch_of, without_values
 from permitlayer_platform.packages import absolute, file_path
 from permitlayer_platform.programs import Unclear
 from permitlayer_platform.redact import redact_variable
@@ -199,13 +200,13 @@ def _is_outside(load: str, launch: dict[str, Any], cwd: str | None) -> bool:
     return not any(where.startswith(home) for home in homes)
 
 
-def checked_variables(env: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Those variables of an entry that a rule asks about, as they may be shown."""
-    return {name: redact_variable(name, value) for name, value in env if name.upper() in _CHECKED_VARIABLES}
+def checked_variables(raw: RawServer) -> dict[str, str]:
+    """The variables of an entry that a rule asks about, with their exact values. These stay in memory: a finding shows them redacted."""
+    return {name: value for name, value in (*raw.env, *launch_of(raw).variables) if name.upper() in _CHECKED_VARIABLES}
 
 
 def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | None = None, client_settings: dict[str, Any] | None = None) -> list[Finding]:
-    """Findings for one declaration. *variables* holds its ``checked_variables``, when they could be read."""
+    """Findings for one declaration. *variables* are its ``checked_variables``; without them, those in the record are checked as it shows them."""
     spec, launch = declaration["spec"], declaration["spec"]["launch"]
     subject = f"declaration:{declaration['client']}/{declaration['name']}"
     where, found = _where(declaration), []
@@ -261,7 +262,8 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
 
     def report_source(option: str, place: str) -> None:
         severity = "high" if any(map(_unencrypted, _MARK.sub("x", place).split())) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
-        report(OTHER_SOURCE, f"{option} makes packages come from {place}.", fact("Source", f"{option} {place}"), detail=option, severity=severity)
+        shown = redact_variable(option, place)
+        report(OTHER_SOURCE, f"{option} makes packages come from {shown}.", fact("Source", f"{option} {shown}"), detail=option, severity=severity)
 
     for option, place in launch["sources"]:
         if option not in _OWN_PLACES:
@@ -269,13 +271,13 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
     for load in launch["loads"]:
         if _is_outside(load, launch, spec["cwd"] or spec["root"]):  # unlike a variable, it stands in the command for all to see
             report(PRELOAD, f"{load} is loaded before the program.", fact("Command", command), detail=load, severity="medium")
-    for name, written in {**(variables or {}), **launch["variables"]}.items():
-        value = without_values(written).strip()  # what the server gets as long as nothing else is set
+    for name, exact in (launch["variables"] if variables is None else variables).items():
+        value, shown = without_values(exact).strip(), redact_variable(name, exact)  # the first is what the server gets as long as nothing else is set
         if name.upper() in _TLS_VARIABLES and re.fullmatch(_TLS_VARIABLES[name.upper()], value.lower()):
-            report(TLS_OFF, f"{name} is set to {written or 'an empty text'}.", fact("Variable", f"{name}={written}"), detail=name)
+            report(TLS_OFF, f"{name} is set to {shown or 'an empty text'}.", fact("Variable", f"{name}={shown}"), detail=name)
         plain = re.sub(r"[\"'\\]", "", value)  # Node and Java take quotation marks out, also in the middle of an option
         if plain and name.upper() in _CODE_VARIABLES and re.search(_CODE_VARIABLES[name.upper()], plain):
-            report(PRELOAD, f"{name} makes other code run first, or in place of the server.", fact("Variable", f"{name}={written}"), detail=name)
+            report(PRELOAD, f"{name} makes other code run first, or in place of the server.", fact("Variable", f"{name}={shown}"), detail=name)
         if value and name.upper() in _SOURCE_VARIABLES and value.rstrip("/") not in _PUBLIC:
             report_source(name, value)
     if re.search(r"(?i)(?:\A|\s)--(?:insecure|no-check-certificate|allow-insecure-tls|tls-skip-verify)\b", " ".join(spec["args"])):
@@ -348,10 +350,10 @@ def run(context: EngineContext) -> EngineResult:
     settings = {row["client"]: row["settings"] for row in services.config_files() if row["settings"]}
     for declaration in context.declarations:
         context.check()
-        variables: dict[str, str] = {}
-        if any(name.upper() in _CHECKED_VARIABLES for name in declaration["spec"]["env"]):
+        variables: dict[str, str] | None = None
+        if any(name.upper() in _CHECKED_VARIABLES for name in (*declaration["spec"]["env"], *declaration["spec"]["launch"]["variables"])):
             try:
-                variables = checked_variables(services.inventory.exact(declaration["id"]).env)
+                variables = checked_variables(services.inventory.exact(declaration["id"]))
             except Exception as exc:  # the file moved on: say so, and check what is recorded
                 result.complete = False
                 result.notes.append(f"{declaration['client']}/{declaration['name']}: variable values could not be read ({exc}).")
