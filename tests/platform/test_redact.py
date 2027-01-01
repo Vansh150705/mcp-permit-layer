@@ -275,7 +275,7 @@ def growth(work, start, unit):
     Processor time, so that other programs on the machine change nothing. Its
     clock can move in steps of 16 ms, so the text grows until the time for it
     is well above that, however fast the machine is. The machine can slow down
-    between two runs, so a growth that looks wrong is measured again, and the
+    between two runs, so a growth that is not clearly linear is measured again, and the
     shortest of three runs counts.
     """
 
@@ -289,7 +289,7 @@ def growth(work, start, unit):
     while (base := spent(size)) < enough and size < 400_000:
         size *= 2
     found = spent(4 * size) / max(base, enough)
-    return found if found < 8 else min(spent(4 * size) for _ in range(3)) / max(min(spent(size) for _ in range(3)), enough)
+    return found if found < 5 else min(spent(4 * size) for _ in range(3)) / max(min(spent(size) for _ in range(3)), enough)
 
 
 def test_the_growth_of_a_quadratic_search_is_noticed():

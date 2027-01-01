@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
@@ -269,11 +268,11 @@ def test_what_a_reference_falls_back_to_is_checked(services, places, core, env, 
 
 
 @pytest.mark.parametrize("unit", ["curl ", "sh ", "curl |", "| sh ", "iex $(", "a/", "-e ", "&& ", "`", "(", "'"])
-def test_the_longest_command_is_checked_in_linear_time(check, unit):
-    text = unit * (MAX_TEXT // len(unit))
-    started = time.perf_counter()
-    check(RawServer("x", "stdio", "bash", ("-c", text)))
-    assert time.perf_counter() - started < 5
+def test_a_long_command_is_checked_in_linear_time(check, unit):
+    def work(text):
+        check(RawServer("x", "stdio", "bash", ("-c", text[: min(len(text) // 2, MAX_TEXT)])))
+
+    assert growth(work, "", unit) < 8
 
 
 def test_an_assessment_runs_the_engine_and_keeps_its_state(services, places, core):
