@@ -6,10 +6,11 @@ import re
 from itertools import zip_longest
 from typing import Any
 
-from permitlayer_platform.commands import analyse
+from permitlayer_platform import addresses
 from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
 from permitlayer_platform.findings import Finding, fact
 from permitlayer_platform.inventory import without_values
+from permitlayer_platform.packages import absolute
 from permitlayer_platform.rules import BEST_PRACTICES, LOCAL_SECURITY, rule
 
 UNPINNED = rule(
@@ -27,6 +28,17 @@ UNPINNED_SOURCE = rule(
     "launch/unpinned-source", "Code is fetched from a repository or address without a fixed commit", "high", "exposure", "confirmed", "recommendation",
     "Whoever can push to that branch, or change what that address serves, decides what runs here at the next start. No registry checks it.",
     "Name a full commit hash, or install a published version.", owasp=("MCP04",), cwe=(494, 829), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+OTHER_SOURCE = rule(
+    "launch/other-package-source", "The entry decides where packages come from", "medium", "exposure", "confirmed", "recommendation",
+    "The registry or the file that it names decides which code is installed. The same name can stand for another package there than in the public registry.",
+    "Make sure that you control that source, and that it cannot be changed on the way.", owasp=("MCP04",), cwe=(829, 1357), refs=(LOCAL_SECURITY,),
+)  # fmt: skip
+UNCLEAR = rule(
+    "launch/unclear-command", "It cannot be told for certain what this command starts", "medium", "hygiene", "confirmed", "recommendation",
+    "Programs take options, names and addresses apart in different ways. A review could look at another package or file than the one that starts.",
+    "Write options in full, in their documented form, and plain names, paths and addresses. Until then, look at the whole command and not at its name.",
+    owasp=("MCP04", "MCP09"), cwe=(436,),
 )  # fmt: skip
 DOWNLOAD_AND_RUN = rule(
     "launch/download-and-run", "The start command downloads a script and runs it", "critical", "exposure", "confirmed", "recommendation",
@@ -69,9 +81,9 @@ TLS_OFF = rule(
     "The server accepts any certificate, so anyone on the way can take the place of the services it talks to.",
     "Remove the setting. For a private certificate authority, add its certificate instead (NODE_EXTRA_CA_CERTS, SSL_CERT_FILE).", owasp=("MCP07",), cwe=(295,),
 )  # fmt: skip
-CODE_VARIABLE = rule(
-    "launch/code-loading-variable", "A variable makes the runtime load other code", "high", "exposure", "confirmed", "recommendation",
-    "The variable loads extra code into the server before its own. That code is not covered by a review of the package.",
+PRELOAD = rule(
+    "launch/preloaded-code", "Other code is loaded before the server's own", "high", "exposure", "confirmed", "recommendation",
+    "A variable or an option puts extra code in front of the server, or in its place. That code is not covered by a review of the package.",
     "Remove it, or make sure that the file it names is under the same control as the server.", owasp=("MCP04", "MCP05"), cwe=(426, 427),
 )  # fmt: skip
 PRIVILEGED = rule(
@@ -112,11 +124,22 @@ _NESTED = (  # an interpreter, and later in the same command what fetches its in
 )
 _ENCODED = re.compile(r"(?i)-e(?:nc?(?:odedcommand)?|c)?\s+[A-Za-z0-9+/=]{40,}|frombase64string|base64\s+(?:-d|--decode)")
 _TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": ("0",), "PYTHONHTTPSVERIFY": ("0",), "GIT_SSL_NO_VERIFY": ("1", "true"), "CURL_INSECURE": ("1", "true")}
-_CODE_VARIABLES = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "BASH_ENV")
-_NODE_OPTION = re.compile(r"--(?:require|import|loader|experimental-loader)\b|(?:^|\s)-r\s")
-_PLAINTEXT = re.compile(r"(?i)(?:http|ws)://(?:[^/?#]*@)?+(?!(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?:[:/?#]|\Z))(?P<host>[^:/?#]*)")
+_JAVA_OPTION = r"-(?:javaagent|agentlib|agentpath|Xbootclasspath)|--patch-module|(?:^|\s)@|-XX:On(?:OutOfMemory)?Error"
+_NODE_OPTION = r"--(?:require|import|loader|experimental-loader)\b|(?:^|\s)-r\s"
+_CODE_VARIABLES = {  # and what in their values does it
+    "LD_PRELOAD": ".", "LD_AUDIT": ".", "DYLD_INSERT_LIBRARIES": ".", "BASH_ENV": ".", "PERL5OPT": r"-[Mm]", "RUBYOPT": r"-r", "NODE_OPTIONS": _NODE_OPTION,
+    "JAVA_TOOL_OPTIONS": _JAVA_OPTION, "JDK_JAVA_OPTIONS": _JAVA_OPTION, "_JAVA_OPTIONS": _JAVA_OPTION,
+    "NPM_CONFIG_PACKAGE": ".", "NPM_CONFIG_CALL": ".", "NPM_CONFIG_SCRIPT_SHELL": ".", "NPM_CONFIG_NODE_OPTIONS": _NODE_OPTION,
+}  # fmt: skip
+_SOURCE_VARIABLES = (
+    "NPM_CONFIG_REGISTRY", "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "YARN_NPM_REGISTRY_SERVER", "BUN_CONFIG_REGISTRY", "UV_INDEX", "UV_DEFAULT_INDEX",
+    "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_CONFIG_FILE", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE",
+)  # fmt: skip
+_PUBLIC = ("https://registry.npmjs.org", "https://registry.yarnpkg.com", "https://pypi.org/simple")
+_OWN_PLACES = ("prefix", "workspace", "-p", "--python")  # directories and interpreters, which are part of the server's identity
+_LOOPBACK = re.compile(r"localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1")
 _HOME = re.compile(r"(?i)\A(?:~|/|/home|/users|/root|/home/[^/]+|/users/[^/]+|[a-z]:|[a-z]:[\\/]users(?:[\\/][^\\/]+)?|\$\{?home\}?|%userprofile%|\$\{userhome\})[\\/]*\Z")
-_TEMPORARY = re.compile(r"(?i)(?:\A|[\\/])(?:tmp|temp|downloads|appdata[\\/]local[\\/]temp)[\\/]")
+_TEMPORARY = re.compile(r"(?i)(?:\A|[\\/])(?:tmp|temp|downloads|var[\\/]folders)[\\/]")
 _APPROVE_ALL = ("*", "all", "mcp__*")
 
 
@@ -134,6 +157,29 @@ def _runs_a_download(text: str) -> bool:
     return any((start := first.search(part)) and then.search(part, start.end()) for part in parts for first, then in _NESTED)
 
 
+def _unencrypted(url: str) -> str | None:
+    """Does an address send its content in the clear to another machine? "confirmed", "indicator" if a variable decides, or None."""
+    filled = re.sub(r"\[redacted[^\]]*\]", "x", without_values(url))  # what was taken out stood in front of an "@", or is a value
+    if not re.match(r"(?i)\s*(?:http|ws)://", filled):
+        return None
+    try:
+        host = addresses.split(filled).hostname or ""
+    except ValueError:  # without the value of its variable it is no address
+        return "indicator"
+    return None if _LOOPBACK.fullmatch(host) else "confirmed"
+
+
+def _is_outside(load: str, launch: dict[str, Any], cwd: str | None) -> bool:
+    """Is it a file that does not lie with the server? The name of a package is none."""
+    if not re.match(r"(?:\.{0,2}|~|[A-Za-z]:)[\\/]|[$%]", load):
+        return False
+    where, program, here = (text.replace("\\", "/") for text in (absolute(load, cwd), launch["path"] or "", absolute(cwd, None) if cwd else ""))
+    homes = [f"{home}/" for home in (program.rpartition("/")[0], here) if home]
+    if program and not homes and not re.match(r"(?:\.\.|~|[A-Za-z]:)?/|[$%]", where):  # both lie in the directory at hand, wherever that is
+        return False
+    return not any(where.startswith(home) for home in homes)
+
+
 def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | None = None, client_settings: dict[str, Any] | None = None) -> list[Finding]:
     """Findings for one declaration. *variables* holds the variables that are no credentials, as they are written, when they could be read."""
     spec, launch = declaration["spec"], declaration["spec"]["launch"]
@@ -146,14 +192,19 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
 
     command = " ".join([spec["command"] or "", *spec["args"]]).strip()
     shell = launch["shell"] or ""
-    if launch["pinned"] is False:
-        shown = f"{launch['package']} {'without a version' if not launch['version'] else 'as ' + launch['version']}"
-        if launch["origin"] in ("git", "url"):
-            report(UNPINNED_SOURCE, f"{shown} is fetched from {launch['origin']} at every start.", fact("Command", command))
-        elif launch["ecosystem"] == "oci":
-            report(MUTABLE_IMAGE, f"The image is {launch['package']}{':' + launch['version'] if launch['version'] else ' (latest)'}.", fact("Command", command))
+    if launch["unclear"]:
+        report(UNCLEAR, f"{launch['unclear']} can be read in more than one way, or is not known here.", fact("Word", launch["unclear"]), fact("Command", command))
+    for package, verb in [(launch, "starts"), *((extra, "installs") for extra in launch["extras"])]:
+        if package["pinned"] is not False:
+            continue
+        name, version = package["package"], package["version"]
+        shown = f"{name} {'as ' + version if version else 'without a version'}"
+        if package["origin"] in ("git", "url"):
+            report(UNPINNED_SOURCE, f"{shown} is fetched from {package['origin']} at every start.", fact("Command", command), detail="" if package is launch else name)
+        elif package["ecosystem"] == "oci":
+            report(MUTABLE_IMAGE, f"The image is {name}{':' + version if version else ' (latest)'}.", fact("Command", command))
         else:
-            report(UNPINNED, f"{declaration['client']} starts {shown}.", fact("Command", command), detail=launch["package"] or "")
+            report(UNPINNED, f"{declaration['client']} {verb} {shown}.", fact("Command", command), detail=name or "")
     if _runs_a_download(shell):
         report(DOWNLOAD_AND_RUN, "The command pipes a download into an interpreter.", fact("Command", shell))
     elif _ENCODED.search(shell):
@@ -175,31 +226,38 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
     url = spec["url"] or launch["url"] or ""
     if "[redacted" in url:
         report(URL_CREDENTIAL, "The address contains a credential.", fact("Address", url))
-    if plain := _PLAINTEXT.match(without_values(url)):
-        shown = url.split("?")[0]
-        if plain["host"]:
-            report(PLAINTEXT, f"The address is {shown}.", fact("Address", url))
-        else:
-            report(PLAINTEXT, f"The address is {shown}. Whether it leaves this machine depends on a variable.", fact("Address", url), confidence="indicator")
+    if certain := _unencrypted(url):
+        depends = " Whether it leaves this machine depends on a variable." if certain == "indicator" else ""
+        report(PLAINTEXT, f"The address is {url.split('?')[0]}.{depends}", fact("Address", url), confidence=certain)
 
-    for name, written in (variables or {}).items():
+    def report_source(option: str, place: str) -> None:
+        severity = "high" if any(map(_unencrypted, place.split())) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
+        report(OTHER_SOURCE, f"{option} makes packages come from {place}.", fact("Source", f"{option} {place}"), detail=option, severity=severity)
+
+    for option, place in launch["sources"]:
+        if option not in _OWN_PLACES:
+            report_source(option, place)
+    for load in launch["loads"]:
+        if _is_outside(load, launch, spec["cwd"] or spec["root"]):  # unlike a variable, it stands in the command for all to see
+            report(PRELOAD, f"{load} is loaded before the program.", fact("Command", command), detail=load, severity="medium")
+    for name, written in {**(variables or {}), **launch["variables"]}.items():
         value = without_values(written).strip()  # what the server gets as long as nothing else is set
         if value.lower() in _TLS_VARIABLES.get(name.upper(), ()):
             report(TLS_OFF, f"{name} is set to {written}.", fact("Variable", f"{name}={written}"), detail=name)
-        if (name.upper() in _CODE_VARIABLES and value) or (name.upper() == "NODE_OPTIONS" and _NODE_OPTION.search(value)):
-            report(CODE_VARIABLE, f"{name} makes the runtime load code from elsewhere.", fact("Variable", f"{name}={written}"), detail=name)
+        if value and name.upper() in _CODE_VARIABLES and re.search(_CODE_VARIABLES[name.upper()], value):
+            report(PRELOAD, f"{name} makes other code run first, or in place of the server.", fact("Variable", f"{name}={written}"), detail=name)
+        if value and name.upper() in _SOURCE_VARIABLES and value.rstrip("/") not in _PUBLIC:
+            report_source(name, value)
     if re.search(r"(?i)(?:\A|\s)--(?:insecure|no-check-certificate|allow-insecure-tls|tls-skip-verify)\b", " ".join(spec["args"])):
         report(TLS_OFF, "An argument switches certificate checks off.", fact("Command", command), detail="argument")
 
-    if launch["ecosystem"] == "oci":
-        for option, value in analyse(spec["command"] or "", spec["args"]).container:
-            reason = _container_risk(option, value)
-            if reason:
-                report(PRIVILEGED, reason, fact("Option", f"{option} {value}".strip()), detail=f"{option} {value}")
+    for option, value in launch["container"]:
+        if reason := _container_risk(option, value or ""):
+            report(PRIVILEGED, reason, fact("Option", f"{option} {value or ''}".strip()), detail=f"{option} {value or ''}")
     for argument in [a for a in spec["args"] if _HOME.match(a)] if launch["package"] or launch["path"] else []:
         report(BROAD_ACCESS, f"The server is started with {argument} as an argument.", fact("Command", command), detail=argument)
-    if launch["path"] and _TEMPORARY.search(launch["path"]):
-        report(TEMPORARY_PATH, f"The program is {launch['path']}.", fact("Path", launch["path"]))
+    if place := next((place for place in (launch["path"], spec["command"], *launch["loads"]) if place and _TEMPORARY.search(place)), None):
+        report(TEMPORARY_PATH, f"The program is {place}.", fact("Path", place))
 
     options = spec["options"]
     approved = [o for name in ("autoApprove", "alwaysAllow") for o in (options.get(name) if isinstance(options.get(name), list) else [])]
@@ -218,6 +276,8 @@ def _container_risk(option: str, value: str) -> str | None:
     value = value.strip()
     if option == "--privileged" and value in ("", "true"):
         return "--privileged gives the container all rights on the host."
+    if option == "--use-api-socket" and value in ("", "true"):
+        return "The container can control the container engine, and through it the host."
     if option in ("-v", "--volume", "--mount"):
         source = re.search(r"(?:source|src)=([^,]+)", value)
         path = source.group(1) if source else re.match(r"[A-Za-z]:[\\/][^:]*|[^:]*", value).group(0)

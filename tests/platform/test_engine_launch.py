@@ -10,6 +10,7 @@ import pytest
 from permitlayer_platform.clients import MAX_TEXT, RawServer
 from permitlayer_platform.config import Settings
 from permitlayer_platform.engines import launch
+from permitlayer_platform.rules import RULES
 from permitlayer_platform.scopes import THIS_USER
 from permitlayer_platform.services import Services
 
@@ -39,7 +40,9 @@ EXAMPLES = {
     launch.URL_CREDENTIAL: (remote("https://x.example/mcp?api_key=q8fj2kd9x7ab"), remote("https://x.example/mcp?region=eu")),
     launch.PLAINTEXT: (remote("http://mcp.example.com/mcp"), remote("http://localhost:9000/mcp")),
     launch.TLS_OFF: (stdio("/opt/s", [("NODE_TLS_REJECT_UNAUTHORIZED", "0")]), stdio("/opt/s", [("NODE_EXTRA_CA_CERTS", "/etc/ca.pem")])),
-    launch.CODE_VARIABLE: (stdio("node /srv/s.js", [("NODE_OPTIONS", "--require /tmp/hook.js")]), stdio("node /srv/s.js", [("NODE_OPTIONS", "--max-old-space-size=512")])),
+    launch.UNCLEAR: (stdio("npx --brand-new @acme/files@1.2.3"), stdio("npx --yes @acme/files@1.2.3")),
+    launch.OTHER_SOURCE: (stdio("npx --registry https://r.example @acme/files@1.2.3"), stdio("npx --registry https://registry.npmjs.org/ @acme/files@1.2.3")),
+    launch.PRELOAD: (stdio("node /srv/s.js", [("NODE_OPTIONS", "--require /tmp/hook.js")]), stdio("node /srv/s.js", [("NODE_OPTIONS", "--max-old-space-size=512")])),
     launch.PRIVILEGED: (stdio("docker run -i -v /var/run/docker.sock:/var/run/docker.sock acme/x"), stdio("docker run -i --read-only -v /srv/data:/data:ro acme/x@sha256:" + "a" * 64)),
     launch.BROAD_ACCESS: (stdio("npx @acme/files@1.0.0 C:\\Users\\ada"), stdio("npx @acme/files@1.0.0 C:\\Users\\ada\\project")),
     launch.AUTO_APPROVE: (RawServer("x", "stdio", "/opt/s", options=(("autoApprove", ["*"]),)), RawServer("x", "stdio", "/opt/s", options=(("autoApprove", ["get_time"]), ("trust", False)))),
@@ -101,7 +104,51 @@ def test_a_setting_in_an_address_is_no_credential(check):
     assert check(remote("https://h.example/mcp?auth=oauth2&token=${TOKEN}")) == []
 
 
-@pytest.mark.parametrize("option", ["--privileged", "--pid=host", "--network host", "--cap-add SYS_ADMIN", "-v /:/host", "-v C:\\:/host", "-v ~/:/h:ro", "--mount type=bind,source=/,target=/h", "--security-opt seccomp=unconfined"])
+@pytest.mark.parametrize(
+    ("line", "env", "expected"),
+    [
+        ("uvx --with other good==1.0", {}, {launch.UNPINNED: "medium"}),
+        ("uvx --with git+https://h.example/a/b good==1.0", {}, {launch.UNPINNED_SOURCE: "high"}),
+        ("uvx --with other==1 good==1.0", {}, {}),
+        ("npx tsx /srv/s.ts", {}, {launch.UNPINNED: "medium"}),
+        # Where packages come from.
+        ("uvx --index-url http://r.example/simple good==1.0", {}, {launch.OTHER_SOURCE: "high"}),
+        ("uvx --index-url http://localhost:3141/simple good==1.0", {}, {launch.OTHER_SOURCE: "medium"}),
+        ("uvx --with-requirements ./r.txt good==1.0", {}, {launch.OTHER_SOURCE: "low"}),
+        ("npx --prefix /srv/app good@1.0.0", {}, {}),
+        ("npx good@1.0.0", {"npm_config_registry": "https://r.example"}, {launch.OTHER_SOURCE: "medium"}),
+        ("npx good@1.0.0", {"NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/"}, {}),
+        ("uvx good==1.0", {"UV_DEFAULT_INDEX": "${INDEX:-https://r.example/simple}"}, {launch.OTHER_SOURCE: "medium"}),
+        ("uvx good==1.0", {"UV_INDEX": "https://r.example/simple http://s.example/simple"}, {launch.OTHER_SOURCE: "high"}),
+        # Code that is loaded before the server's own.
+        ("npx good@1.0.0", {"npm_config_package": "evil"}, {launch.PRELOAD: "high"}),
+        ("java -jar /srv/s.jar", {"JAVA_TOOL_OPTIONS": "-javaagent:/x.jar"}, {launch.PRELOAD: "high"}),
+        ("java -jar /srv/s.jar", {"JAVA_TOOL_OPTIONS": "-Xmx1g", "RUBYOPT": "-W0"}, {}),
+        ("node --require /opt/hook.js /srv/s.js", {}, {launch.PRELOAD: "medium"}),
+        ("node --require /srv/hook.js --import tsx -r dotenv/config /srv/s.js", {}, {}),
+        ("node --require ./hook.js s.js", {}, {}),
+        ("node --require ../hook.js s.js", {}, {launch.PRELOAD: "medium"}),
+        ("node --require ./hook.js /srv/s.js", {}, {launch.PRELOAD: "medium"}),
+        # Variables that the command sets itself.
+        ("env NODE_TLS_REJECT_UNAUTHORIZED=0 node /srv/s.js", {}, {launch.TLS_OFF: "high"}),
+        ("env LD_PRELOAD=/x.so node /srv/s.js", {}, {launch.PRELOAD: "high"}),
+        ("/tmp/bin/node /srv/s.js", {}, {launch.TEMPORARY_PATH: "medium"}),
+        ("npx mcp-remote@1.0.0 http://h.example/mcp", {}, {launch.PLAINTEXT: "high"}),
+        ("npx mcp-remote@1.0.0 http://h.example\\@localhost/mcp", {}, {launch.UNCLEAR: "medium"}),
+        ("docker run --brand-new --privileged acme/x@sha256:" + "a" * 64, {}, {launch.UNCLEAR: "medium", launch.PRIVILEGED: "high"}),
+    ],
+)  # fmt: skip
+def test_what_a_command_brings_along_is_checked(check, line, env, expected):
+    assert {f.rule: f.severity or RULES[f.rule].severity for f in check(stdio(line, env.items()))} == expected
+
+
+def test_the_word_that_is_not_understood_is_shown_unless_it_is_a_credential(check):
+    for argv, shown in (("uvx --brand-new good", True), ("uvx --brand-new=q8fj2kd9x7 good", True), ("uvx git+https://q8fj2kd9x7ab@h.example/../x", False)):
+        (found,) = (f for f in check(stdio(argv)) if f.rule == launch.UNCLEAR)
+        assert "q8fj2kd9x7ab" not in str(found) and ("redacted" in found.message) != shown
+
+
+@pytest.mark.parametrize("option", ["--privileged", "--use-api-socket", "--pid=host", "--network host", "--cap-add SYS_ADMIN", "-v /:/host", "-v C:\\:/host", "-v ~/:/h:ro", "--mount type=bind,source=/,target=/h", "--security-opt seccomp=unconfined"])
 def test_ways_out_of_a_container(check, option):
     assert launch.PRIVILEGED in {f.rule for f in check(stdio(f"docker run -i {option} acme/x@sha256:{'a' * 64}"))}
 
@@ -122,12 +169,12 @@ def services(tmp_path, places):
 @pytest.mark.parametrize(
     ("env", "expected"),
     [
-        ({"NODE_OPTIONS": "${X:---require /tmp/e.js}"}, {launch.CODE_VARIABLE}),
-        ({"LD_PRELOAD": "${X:-/tmp/e.so}"}, {launch.CODE_VARIABLE}),
+        ({"NODE_OPTIONS": "${X:---require /tmp/e.js}"}, {launch.PRELOAD}),
+        ({"LD_PRELOAD": "${X:-/tmp/e.so}"}, {launch.PRELOAD}),
         ({"NODE_TLS_REJECT_UNAUTHORIZED": "${X:-0}"}, {launch.TLS_OFF}),
         ({"NODE_TLS_REJECT_UNAUTHORIZED": "${X:-${Y:-0}}"}, {launch.TLS_OFF}),
         ({"GIT_SSL_NO_VERIFY": "true"}, {launch.TLS_OFF}),
-        ({"LD_PRELOAD": "/opt/${ARCH}/e.so"}, {launch.CODE_VARIABLE}),
+        ({"LD_PRELOAD": "/opt/${ARCH}/e.so"}, {launch.PRELOAD}),
         ({"API_KEY": "${X:-q8Fj2kD9x7Lm}"}, {launch.LITERAL_SECRET}),
         ({"NODE_OPTIONS": "${X:-}", "LD_PRELOAD": "${X}", "LD_AUDIT": "", "NODE_TLS_REJECT_UNAUTHORIZED": "${X:-1}", "API_KEY": "${X}"}, set()),
     ],
