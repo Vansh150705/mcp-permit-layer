@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from itertools import zip_longest
-from typing import Any
+from typing import Any, Iterable
 
 from permitlayer_platform import addresses
 from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
@@ -125,12 +125,12 @@ _NESTED = (  # an interpreter, and later in the same command what fetches its in
     (re.compile(r"(?i)\b(?:iex|invoke-expression)\b"), re.compile(r"(?i)\b(?:iwr|irm|downloadstring)\b")),
 )
 _ENCODED = re.compile(r"(?i)-e(?:nc?(?:odedcommand)?|c)?\s+[A-Za-z0-9+/=]{40,}|frombase64string|base64\s+(?:-d|--decode)")
-_TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": ("0",), "PYTHONHTTPSVERIFY": ("0",), "GIT_SSL_NO_VERIFY": ("1", "true"), "CURL_INSECURE": ("1", "true")}
+_TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": "0", "PYTHONHTTPSVERIFY": "0", "GIT_SSL_NO_VERIFY": "(?s).*", "CURL_INSECURE": "1|true"}  # Git only looks whether it is there
 _JAVA_OPTION = (
-    r"-(?:javaagent|agentlib|agentpath|Xbootclasspath|Xrun)|(?:^|[\s\"'])(?:@|(?:-cp|-classpath|-p|--(?:class|module|upgrade-module)-path|--patch-module)\b)"
+    r"-(?:javaagent|agentlib|agentpath|Xbootclasspath|Xrun)|(?:^|\s)(?:@|(?:-cp|-classpath|-p|--(?:class|module|upgrade-module)-path|--patch-module)\b)"
     r"|-XX:(?:On(?:OutOfMemory)?Error|Flags|VMOptionsFile)|-Djava\.(?:class\.path|library\.path|system\.class\.loader)"
 )
-_NODE_OPTION = r"--(?:require|import|(?:experimental[-_])?loader|openssl[-_]config|experimental[-_](?:default[-_])?config[-_]file)\b|(?:^|[\s\"'])-r\b"
+_NODE_OPTION = r"--(?:require|import|(?:experimental[-_])?loader|openssl[-_]config|experimental[-_](?:default[-_])?config[-_]file)\b|(?:^|\s)-r\b"
 # Perl and Ruby take switches without their dash and several in one word, so what is harmless is listed here.
 _PERL_OPTION = r"\A(?!\s*(?:-?(?:[TUtwW]+|C[0-9IOEioAaDSL]*)(?:\s+|\Z))*\Z)"
 _RUBY_OPTION = r"\A(?!\s*(?:-?(?:[wvUd]|W[0-2]?|W:[\w-]+|-(?:r?jit|yjit|enable|disable)\b[\w=,-]*|E[\w:-]+|K[A-Za-z])(?:\s+|\Z))*\Z)"
@@ -144,8 +144,10 @@ _SOURCE_VARIABLES = (
     "NPM_CONFIG_REGISTRY", "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "YARN_NPM_REGISTRY_SERVER", "BUN_CONFIG_REGISTRY", "UV_INDEX", "UV_DEFAULT_INDEX",
     "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_CONFIG_FILE", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE",
 )  # fmt: skip
+_CHECKED_VARIABLES = {*_TLS_VARIABLES, *_CODE_VARIABLES, *_SOURCE_VARIABLES}
 _PUBLIC = ("https://registry.npmjs.org", "https://registry.yarnpkg.com", "https://pypi.org/simple")
 _OWN_PLACES = ("prefix", "workspace", "-p", "--python")  # directories and interpreters, which are part of the server's identity
+_MARK = re.compile(r"\[redacted[^\]]{0,60}\]")  # stands for something in front of an "@", or for a value
 _LOOPBACK = re.compile(r"localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1")
 _HOME = re.compile(r"(?i)\A(?:~|/|/home|/users|/root|/home/[^/]+|/users/[^/]+|[a-z]:|[a-z]:[\\/]users(?:[\\/][^\\/]+)?|\$\{?home\}?|%userprofile%|\$\{userhome\})[\\/]*\Z")
 _TEMPORARY = re.compile(r"(?i)(?:\A|[\\/])(?:tmp|temp|downloads|var[\\/]folders)[\\/]")
@@ -168,7 +170,7 @@ def _runs_a_download(text: str) -> bool:
 
 def _unencrypted(url: str) -> str | None:
     """Does an address send its content in the clear to another machine? "confirmed", "indicator" if a variable decides, or None."""
-    filled = re.sub(r"\[redacted[^\]]{0,60}\]", "x", without_values(url))  # what was taken out stood in front of an "@", or is a value
+    filled = _MARK.sub("x", without_values(url))
     if not re.match(r"(?i)\s*(?:http|ws)://", filled):
         return None
     try:
@@ -197,8 +199,13 @@ def _is_outside(load: str, launch: dict[str, Any], cwd: str | None) -> bool:
     return not any(where.startswith(home) for home in homes)
 
 
+def checked_variables(env: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """Those variables of an entry that a rule asks about, as they may be shown."""
+    return {name: redact_variable(name, value) for name, value in env if name.upper() in _CHECKED_VARIABLES}
+
+
 def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | None = None, client_settings: dict[str, Any] | None = None) -> list[Finding]:
-    """Findings for one declaration. *variables* holds the variables that are no credentials, as they are written, when they could be read."""
+    """Findings for one declaration. *variables* holds its ``checked_variables``, when they could be read."""
     spec, launch = declaration["spec"], declaration["spec"]["launch"]
     subject = f"declaration:{declaration['client']}/{declaration['name']}"
     where, found = _where(declaration), []
@@ -253,7 +260,7 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
         report(PLAINTEXT, f"The address is {url.split('?')[0]}.{depends}", fact("Address", url), confidence=certain)
 
     def report_source(option: str, place: str) -> None:
-        severity = "high" if any(map(_unencrypted, place.split())) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
+        severity = "high" if any(map(_unencrypted, _MARK.sub("x", place).split())) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
         report(OTHER_SOURCE, f"{option} makes packages come from {place}.", fact("Source", f"{option} {place}"), detail=option, severity=severity)
 
     for option, place in launch["sources"]:
@@ -264,9 +271,10 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
             report(PRELOAD, f"{load} is loaded before the program.", fact("Command", command), detail=load, severity="medium")
     for name, written in {**(variables or {}), **launch["variables"]}.items():
         value = without_values(written).strip()  # what the server gets as long as nothing else is set
-        if value.lower() in _TLS_VARIABLES.get(name.upper(), ()):
-            report(TLS_OFF, f"{name} is set to {written}.", fact("Variable", f"{name}={written}"), detail=name)
-        if value and name.upper() in _CODE_VARIABLES and re.search(_CODE_VARIABLES[name.upper()], value):
+        if name.upper() in _TLS_VARIABLES and re.fullmatch(_TLS_VARIABLES[name.upper()], value.lower()):
+            report(TLS_OFF, f"{name} is set to {written or 'an empty text'}.", fact("Variable", f"{name}={written}"), detail=name)
+        plain = re.sub(r"[\"'\\]", "", value)  # Node and Java take quotation marks out, also in the middle of an option
+        if plain and name.upper() in _CODE_VARIABLES and re.search(_CODE_VARIABLES[name.upper()], plain):
             report(PRELOAD, f"{name} makes other code run first, or in place of the server.", fact("Variable", f"{name}={written}"), detail=name)
         if value and name.upper() in _SOURCE_VARIABLES and value.rstrip("/") not in _PUBLIC:
             report_source(name, value)
@@ -341,10 +349,9 @@ def run(context: EngineContext) -> EngineResult:
     for declaration in context.declarations:
         context.check()
         variables: dict[str, str] = {}
-        names = [n for n, shape in declaration["spec"]["env"].items() if shape["length"] and not shape["secret_kind"]]
-        if names:
+        if any(name.upper() in _CHECKED_VARIABLES for name in declaration["spec"]["env"]):
             try:
-                variables = {n: v for n, v in services.inventory.exact(declaration["id"]).env if n in names}
+                variables = checked_variables(services.inventory.exact(declaration["id"]).env)
             except Exception as exc:  # the file moved on: say so, and check what is recorded
                 result.complete = False
                 result.notes.append(f"{declaration['client']}/{declaration['name']}: variable values could not be read ({exc}).")

@@ -58,8 +58,7 @@ def check(core):
     def run(raw):
         spec = core.inventory.spec(raw)
         declaration = {"id": "d", "server_id": "s", "client": "cursor", "path": "/c", "project": "", "name": raw.name, "enabled": raw.enabled, "spec": json.loads(json.dumps(spec))}
-        plain = {n: v for n, v in raw.env if not spec["env"][n]["secret_kind"]}
-        return launch.check_declaration(declaration, plain)
+        return launch.check_declaration(declaration, launch.checked_variables(raw.env))
 
     return run
 
@@ -140,6 +139,9 @@ def test_a_setting_in_an_address_is_no_credential(check):
         ("node /srv/s.js", {"NODE_OPTIONS": "--experimental_loader=/x.mjs"}, {launch.PRELOAD: "high"}),
         ("node /srv/s.js", {"NODE_OPTIONS": '"-r" /x.js'}, {launch.PRELOAD: "high"}),
         ("node /srv/s.js", {"NODE_OPTIONS": "--openssl-config=/x.cnf"}, {launch.PRELOAD: "high"}),
+        ("node /srv/s.js", {"NODE_OPTIONS": '--req"uire" /x.js'}, {launch.PRELOAD: "high"}),
+        ("node /srv/s.js", {"NODE_OPTIONS": '"--im\\port" /x.js'}, {launch.PRELOAD: "high"}),
+        ("node /srv/s.js", {"JAVA_TOOL_OPTIONS": "-java'agent':/x.jar"}, {launch.PRELOAD: "high"}),
         ("node /srv/s.js", {"NODE_OPTIONS": "--max-old-space-size=200 --experimental-require-module"}, {}),
         ("node /srv/s.js", {"PERL5OPT": "MEvil"}, {launch.PRELOAD: "high"}),
         ("node /srv/s.js", {"PERL5OPT": "-w -I/x"}, {launch.PRELOAD: "high"}),
@@ -153,6 +155,13 @@ def test_a_setting_in_an_address_is_no_credential(check):
         # Variables that the command sets itself.
         ("env NODE_TLS_REJECT_UNAUTHORIZED=0 node /srv/s.js", {}, {launch.TLS_OFF: "high"}),
         ("env LD_PRELOAD=/x.so node /srv/s.js", {}, {launch.PRELOAD: "high"}),
+        ("env NODE_TLS_REJECT_UNAUTHORIZED=0 NODE_TLS_REJECT_UNAUTHORIZED=1 NODE_TLS_REJECT_UNAUTHORIZED=0 node /srv/s.js", {}, {launch.TLS_OFF: "high"}),  # the last one holds
+        ("env NODE_TLS_REJECT_UNAUTHORIZED=0 NODE_TLS_REJECT_UNAUTHORIZED=1 node /srv/s.js", {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}, {}),
+        ("env GIT_SSL_NO_VERIFY=0 node /srv/s.js", {}, {launch.TLS_OFF: "high"}),  # Git only looks whether it is there
+        ("node /srv/s.js", {"GIT_SSL_NO_VERIFY": ""}, {launch.TLS_OFF: "high"}),
+        ("node /srv/s.js", {"UV_INDEX": "https://ada:q8fj2kd9x7@pkgs.example/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "medium"}),
+        ("node /srv/s.js", {"UV_INDEX": "http://ada:q8fj2kd9x7@localhost:3141/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "medium"}),
+        ("node /srv/s.js", {"UV_INDEX": "http://ada:q8fj2kd9x7@pkgs.example/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "high"}),
         ("/tmp/bin/node /srv/s.js", {}, {launch.TEMPORARY_PATH: "medium"}),
         ("npx mcp-remote@1.0.0 http://h.example/mcp", {}, {launch.PLAINTEXT: "high"}),
         ("npx mcp-remote@1.0.0 http://h.example\\@localhost/mcp", {}, {launch.UNCLEAR: "medium"}),
