@@ -44,7 +44,7 @@ class SecretMatch:
 # A name that says its value is a credential. Matched on whole words of the name.
 _SECRET_NAME = re.compile(
     r"(?i)(?:^|[_\-. ])(?:api[_-]?key|apikey|access[_-]?key|auth|authorization|bearer|client[_-]?secret|cookie|credential[s]?|"
-    r"pass|passwd|password|passphrase|pat|private[_-]?key|pwd|secret|secrets|session|signature|token|tokens)(?:$|[_\-. ])"
+    r"creds?|pass|passwd|password|passphrase|pat|private[_-]?key|pwd|secret|secrets|session|signature|token|tokens)(?:$|[_\-. ])"
 )
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 # ${VAR}, ${env:VAR}, ${input:id}, ${VAR:-text}, $VAR, %VAR%, %(var)s, {{ var }}, <placeholder>
@@ -323,7 +323,8 @@ def _judged(name: str, value: str) -> str:
     return REDACTED.format(kind=shape.secret_kind or "value", length=len(value))
 
 
-_NAMED = re.compile(r"(-{0,2}[A-Za-z][\w.-]{0,80})(=|:\s{1,4})(\S.*)\Z", re.DOTALL)
+_NAMED = re.compile(r"(-{0,2}[A-Za-z_][\w.-]{0,80})(=|:\s{1,4})(\S.*)\Z", re.DOTALL)
+_TAKES_COMMAND = re.compile(r"(?i)-[a-z]{0,6}c|/[ck]|-s|--?(?:command|call|stdio|exec|split-string)")  # bash -lc, cmd /c, env -S, npx --call
 _ADDRESS_INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]+")
 _OPTION_INSIDE = re.compile(r"(?<![\w-])(--?(?P<name>[A-Za-z][\w.-]{0,80})(?:[ \t]{1,4}|=)[\"']?)(?P<value>[^\s\"'`;|&<>-][^\s\"'`;|&<>]*)")
 _HEADER_INSIDE = re.compile(
@@ -347,15 +348,21 @@ def redact_args(args: Iterable[str]) -> list[str]:
     out: list[str] = []
     previous = ""
     for arg in map(storable, args):
-        flag, (name, mark, value) = previous.lstrip("-"), (match.groups() if (match := _NAMED.match(arg)) else ("", "", ""))
-        bare = name.lstrip("-")
-        # NAME=value with a blank in it is a command, unless an option says that it sets a variable.
-        whole = mark != "=" or name.startswith("-") or previous in ("-e", "--env", "--build-arg") or not re.search(r"\s", value)
-        if previous.startswith("-") and "=" not in previous and is_secret_name(flag) and not arg.startswith("-"):
-            out.append(_judged(flag, arg))
-        elif bare and is_secret_name(bare) and whole:
-            out.append(name + mark + _judged(bare, value))
-        else:
-            out.append(redact_command(arg))
+        out.append(_redact_arg(arg, previous))
         previous = arg
     return out
+
+
+def _redact_arg(arg: str, previous: str) -> str:
+    flag = previous.lstrip("-")
+    if previous.startswith("-") and "=" not in previous and is_secret_name(flag) and not arg.startswith("-"):
+        return _judged(flag, arg)
+    match = _NAMED.match(arg)
+    if match is None or _TAKES_COMMAND.fullmatch(previous):  # in "TOKEN=x server" the value ends at the blank
+        return redact_command(arg)
+    name, mark, value = match.groups()
+    if is_secret_name(name.lstrip("-")):  # anywhere else it is all that follows, blanks included
+        return name + mark + _judged(name.lstrip("-"), value)
+    if name.startswith("-") and mark == "=":  # --env=NAME=value
+        return f"{name}={_redact_arg(value, name)}"
+    return redact_command(arg)

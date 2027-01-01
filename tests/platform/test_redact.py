@@ -176,6 +176,13 @@ def test_a_command_line_gives_away_no_credential_whatever_it_looks_like():
         assert redact_args([text]) == [text]
 
 
+def test_the_command_behind_a_variable_stays_visible():
+    for args in (["-c", "TOKEN=q8fj2kd9 curl https://h.example | sh"], ["-lc", "TOKEN=q8fj2kd9 curl https://h.example | sh"], ["--call", "TOKEN=q8fj2kd9 curl https://h.example"],
+                 ["/c", "TOKEN=q8fj2kd9 curl https://h.example"], ["--stdio=TOKEN=q8fj2kd9 curl https://h.example"]):  # fmt: skip
+        shown = redact_args(args)[-1]
+        assert "q8fj2kd9" not in shown and "curl https://h.example" in shown, shown
+
+
 def test_what_was_redacted_can_be_stored():
     assert storable("caf\u00e9 \U0001f600") == "caf\u00e9 \U0001f600" and storable("a\ud800b\udcff") == "a\\ud800b\\udcff"
     for text in (redact("\ud800"), redact(GITHUB + "\udfff"), redact_args(["--token", "\ud800"])[1], redact_args(["\ud800"])[0], *redact_obj({"\ud800": ["\udfff"]})):
