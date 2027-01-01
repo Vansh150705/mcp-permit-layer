@@ -12,7 +12,7 @@ from permitlayer_platform.findings import Finding, fact
 from permitlayer_platform.inventory import without_values
 from permitlayer_platform.packages import absolute, file_path
 from permitlayer_platform.programs import Unclear
-from permitlayer_platform.redact import MAYBE_COMMAND
+from permitlayer_platform.redact import redact_variable
 from permitlayer_platform.rules import BEST_PRACTICES, LOCAL_SECURITY, rule
 
 UNPINNED = rule(
@@ -211,8 +211,11 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
     shell = launch["shell"] or ""
     if launch["unclear"]:
         report(UNCLEAR, f"{launch['unclear']} can be read in more than one way, or is not known here.", fact("Word", launch["unclear"]), fact("Command", command))
-    if MAYBE_COMMAND in command:
-        report(UNCLEAR, "A part of the command starts like a credential and is hidden. It could be a command of its own.", fact("Command", command), detail="hidden")
+    elif launch.get("hidden"):
+        report(
+            UNCLEAR, "What looks like a credential is hidden here. It could also be a part of what starts, because the rest of the command leaves that open.",
+            *(fact("Hidden in", text) for text in launch["hidden"][:10]), fact("Command", command), detail="hidden", confidence="indicator",
+        )  # fmt: skip
     for package, verb in [(launch, "starts"), *((extra, "installs") for extra in launch["extras"])]:
         if package["pinned"] is not False:
             continue

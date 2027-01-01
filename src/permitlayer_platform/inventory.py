@@ -30,7 +30,7 @@ from permitlayer_platform.clients import Client, Parsed, RawServer
 from permitlayer_platform.commands import Launch, analyse, container_options, display_name, for_url
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, conflict, invalid, not_found
-from permitlayer_platform.redact import MAYBE_COMMAND, redact, redact_args, redact_command, redact_obj
+from permitlayer_platform.redact import redact, redact_args, redact_command, redact_obj, redact_variable
 from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
@@ -119,8 +119,8 @@ class Inventory:
     def spec(self, raw: RawServer) -> dict[str, Any]:
         """What is stored about an entry: everything except secret values."""
         launch = launch_of(raw)
-        variables = {f"{name}={value}": name for name, value in launch.variables}
-        command, args = _shown(raw.command), redact_args(raw.args, variables)
+        command, args = _shown(raw.command), redact_args(raw.args)
+        hidden = [shown for at, (shown, arg) in enumerate(zip(args, raw.args)) if shown != arg and at not in launch.assigned]
         unclear = launch.unclear
         if unclear and not any(unclear in text for text in (command or "", *args)):  # it holds what the entry as it is shown does not
             unclear = "[redacted]"
@@ -133,19 +133,20 @@ class Inventory:
             "launch": {
                 "runner": launch.runner, **_package(launch), "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
                 "extras": [_package(extra) for extra in launch.extras], "sources": [[option, _shown(place)] for option, place in launch.sources],
-                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_args([text], variables)[0].partition("=")[2] for text, name in variables.items()},
+                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_variable(name, value) for name, value in launch.variables},
                 "container": [[option, _shown(value)] for option, value in container], "unclear": unclear and unclear[:200],
+                "hidden": [*([command] if command != raw.command else []), *hidden] if launch.digest else [],  # it could be a part of what starts
             },
         }  # fmt: skip
 
     # -- writing ---------------------------------------------------------------------
 
-    def _server_for(self, raw: RawServer, args: list[str], actor: str) -> tuple[str, bool]:
-        """The server that an entry belongs to. *args* are its arguments as they are shown."""
+    def _server_for(self, raw: RawServer, hidden: list[str], actor: str) -> tuple[str, bool]:
+        """The server that an entry belongs to. *hidden* is what its record leaves out of the command although it could decide what starts."""
         launch = launch_of(raw)
         identity, told = redact_command(launch.identity), launch.identity
-        if any(MAYBE_COMMAND in arg for arg in args):
-            told = dumps([told, list(raw.args)])
+        if hidden:
+            told = dumps([told, raw.command, list(raw.args)])
         if identity != told:  # two servers that differ only in what was taken out stay two
             identity += f" ~{self._keyed(told)[:12]}"
         moment = ids.now()
@@ -168,7 +169,7 @@ class Inventory:
         digest, review, spec = self.digest(raw), self.review(raw), self.spec(raw)
         changes: list[Change] = []
         with self.db.tx():
-            server_id, added = self._server_for(raw, spec["args"], actor)
+            server_id, added = self._server_for(raw, spec["launch"]["hidden"], actor)
             name = self.db.value("SELECT name FROM servers WHERE id = ?", (server_id,))
             row = self.db.one("SELECT * FROM declarations WHERE client = ? AND path = ? AND project = ? AND name = ?", (client, path, project, raw.name))
             if added:

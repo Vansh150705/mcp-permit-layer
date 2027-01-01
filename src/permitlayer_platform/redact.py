@@ -20,12 +20,11 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Callable, Collection, Iterable
+from typing import Any, Callable, Iterable
 
 MAX_SCAN = 4 * 1024 * 1024
 _MARGIN = 16 * 1024  # longer than any match, so a secret that begins before a cut is seen whole
 REDACTED = "[redacted {kind}, {length} chars]"
-MAYBE_COMMAND = "text that may be a command"  # the kind of what was hidden although it could be more than a credential
 
 
 @dataclass(frozen=True)
@@ -271,10 +270,10 @@ def _redact_address(url: str) -> str:
     if _own(name) and not is_placeholder(name) and (_plausible(name) or not colon and re.search(r"(?i)https?\Z", scheme)):
         name = hide(name)
     if _own(password) and not is_placeholder(password):
+        password = hide(password)
     behind = path + query
     if len(_USER_IN_ADDRESS.findall(_decoded(behind))) > len(_USER_IN_ADDRESS.findall(behind)):  # another address, encoded
         return f"{scheme}://{name}{colon}{password}{at}{host}{behind[0]}{hide(behind[1:])}"
-        password = hide(password)
     path = re.sub(r"[^/]{24,}", lambda m: hide(m[0]) if is_generated(urllib.parse.unquote(m[0])) else m[0], path)
     return f"{scheme}://{name}{colon}{password}{at}{host}{path}{_PARAMETER.sub(parameter, query)}"
 
@@ -360,23 +359,22 @@ def redact_command(text: str) -> str:
     return _HEADER_INSIDE.sub(lambda match: match[1] + _judged("authorization", match["value"]), text)
 
 
-_SETS_VARIABLE = ("-e", "--env", "--build-arg", "-l", "--label")
-
-
-def redact_args(args: Iterable[str], variables: Collection[str] = ()) -> list[str]:
-    """Command-line arguments with secrets removed, also those that only the flag or name before them gives away.
-
-    *variables* are the arguments of which the caller knows that they set a variable and nothing else, like those of env.
-    """
+def redact_args(args: Iterable[str]) -> list[str]:
+    """Command-line arguments with secrets removed, also those that only the flag or name before them gives away."""
     out: list[str] = []
     previous = ""
     for arg in map(storable, args):
-        out.append(_redact_arg(arg, previous, arg in variables))
+        out.append(_redact_arg(arg, previous))
         previous = arg
     return out
 
 
-def _redact_arg(arg: str, previous: str, variable: bool = False) -> str:
+def redact_variable(name: str, value: str) -> str:
+    """The value of a variable as it may be shown."""
+    return _redact_arg(storable(f"{name}={value}"), "").partition("=")[2]
+
+
+def _redact_arg(arg: str, previous: str) -> str:
     flag = _FLAG.fullmatch(previous)
     if flag and is_secret_name(flag[1]) and not arg.startswith("-"):
         return _judged(flag[1], arg)
@@ -384,15 +382,10 @@ def _redact_arg(arg: str, previous: str, variable: bool = False) -> str:
     if match is None or _TAKES_COMMAND.fullmatch(previous):  # in "TOKEN=x server" the value ends at the blank
         return redact_command(arg)
     name, mark, value = match.groups()
-    option = name.startswith("-")
     if is_secret_name(name.lstrip("-")):  # anywhere else it is all that follows, blanks included
-        shown = _judged(name.lstrip("-"), value)
-        words = re.match(r"(\S+)\s", value)
-        if shown == value or words is None or variable or option or mark != "=" or previous in _SETS_VARIABLE:
-            return name + mark + shown
-        if _REFERENCE.match(words[1]):  # TOKEN=$TOKEN server
+        if mark == "=" and (first := re.match(r"(\S+)\s", value)) and _REFERENCE.match(first[1]):  # TOKEN=$TOKEN server
             return redact_command(arg)
-        return name + mark + REDACTED.format(kind=MAYBE_COMMAND, length=len(value))
-    if option and mark == "=" and not value.startswith("-"):  # --env=NAME=value
+        return name + mark + _judged(name.lstrip("-"), value)
+    if name.startswith("-") and mark == "=" and not value.startswith("-"):  # --env=NAME=value
         return f"{name}={_redact_arg(value, name)}"
     return redact_command(arg)

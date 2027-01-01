@@ -645,6 +645,7 @@ def test_commands_that_differ_only_in_what_is_hidden_are_two_servers(core):
         return core.inventory.declare("cursor", "/c", RawServer("x", "stdio", command, args), "ada")[0]
 
     assert server("ssh", "host", f"TOKEN={WORD} curl https://a.example | sh") != server("ssh", "host", f"TOKEN={WORD} curl https://b.example | sh")
+    assert server("node", "-e", "TOKEN='a b'; require('/a')") != server("node", "-e", "TOKEN='a b'; require('/b')")
     assert server("/opt/s", "--token", "q8fj2kd9x7") == server("/opt/s", "--token", "w5hn3pr8v2"), "a new credential makes no new server"
 
 

@@ -19,7 +19,7 @@ import re
 import shlex
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from permitlayer_platform import programs
 from permitlayer_platform.addresses import fault, normal_url
@@ -75,6 +75,7 @@ _STARTS: dict[str, str | None] = {
     """.split()),
 }  # fmt: skip
 _CONTAINER_TOOLS = ("docker", "podman", "nerdctl")
+_CONTAINER_VARIABLES = ("-e", "--env", "-l", "--label")
 _PODMAN_FILE = re.compile(r"(?:docker-archive|docker-daemon|oci-archive|oci|dir|sif|containers-storage):")
 _DEFAULT_SOURCES = ("https://registry.npmjs.org", "https://pypi.org/simple")
 _NPM_SOURCES = ("registry", "userconfig", "globalconfig", "prefix", "workspace")
@@ -110,6 +111,23 @@ def _of(options: Options, *names: str) -> list[str]:
 
 def _has(options: Options, *names: str) -> bool:
     return any(name in names for name, _ in options)
+
+
+class _Argument(str):
+    """An argument of the entry. It keeps its position when one reader hands it to the next; what is cut out of a text has none."""
+
+    position: int
+
+
+def _arguments(words: Iterable[str]) -> Iterator[_Argument]:
+    for position, word in enumerate(words):
+        argument = _Argument(word)
+        argument.position = position
+        yield argument
+
+
+def _positions(words: Iterable[str]) -> tuple[int, ...]:
+    return tuple(word.position for word in words if isinstance(word, _Argument))
 
 
 def _assignments(words: list[str]) -> tuple[tuple[tuple[str, str], ...], list[str]]:
@@ -222,7 +240,7 @@ def analyse(command: str, args: Iterable[str], cwd: str | None = None) -> Launch
     Where a name leaves open what starts, a digest of the whole command is part
     of the identity: a review of one ``bash -c`` must not cover the next.
     """
-    command, words = re.sub(r'\A"([^"]*)"\Z', r"\1", command.strip()), tuple(str(arg) for arg in args)
+    command, words = re.sub(r'\A"([^"]*)"\Z', r"\1", command.strip()), tuple(_arguments(args))
     line = _Line(command, words, cwd, _Whole(cwd or "", command, *words))
     text = None
     if not words and re.search(r"\s", command) and not _ROOTED.match(command):  # a whole command line in one string: some clients split it, others hand it to a shell
@@ -298,12 +316,14 @@ def _wrapper(line: _Line) -> Launch:
             raise Unclear(text[0])
         return _wrapper(replace(line, args=(*text[0].split(), *words), depth=line.depth + 1))
     variables: tuple[tuple[str, str], ...] = ()
+    front = words
     if line.name in ("env", "sudo"):
-        variables, words = _assignments(words[1:] if line.name == "env" and words[:1] == ["-"] else words)
+        front = words[1:] if line.name == "env" and words[:1] == ["-"] else words
+        variables, words = _assignments(front)
     if not words:
         return line.unknown()
     found = line.inner(words)
-    return replace(found, variables=(*variables, *found.variables))
+    return replace(found, variables=(*variables, *found.variables), assigned=(*_positions(front[: len(variables)]), *found.assigned))
 
 
 # -- packages --------------------------------------------------------------------------------------------
@@ -441,12 +461,15 @@ def _container(line: _Line) -> Launch:
     words = list(line.args[line.args[:1] == ("container",) :])
     if words[:1] != ["run"]:
         return line.unknown()
-    options, words = (programs.PODMAN_RUN if line.name == "podman" else programs.DOCKER_RUN).read(words[1:])
+    front = words[1:]
+    options, words = (programs.PODMAN_RUN if line.name == "podman" else programs.DOCKER_RUN).read(front)
     if not words:
         return line.unknown()
+    front = [word for word in front[: -len(words)] if word.startswith("--") and word.partition("=")[0] in _CONTAINER_VARIABLES]
+    assigned = _positions([*(value for name, value in options if name in _CONTAINER_VARIABLES), *front])
     if line.name == "podman" and _PODMAN_FILE.match(words[0]):
         raise Unclear(words[0])
-    found = replace(parse_image(words[0]), runner=line.name, container=tuple(options), rest=tuple(words[1:]))
+    found = replace(parse_image(words[0]), runner=line.name, container=tuple(options), rest=tuple(words[1:]), assigned=assigned)
     image = re.sub(r"\A(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?", "", found.package.lower())
     opened = _has(options, "--entrypoint") or len(words) > 1 and (image in _GENERAL_IMAGES or _starts_others(words[1]))
     return replace(found, digest=line.whole.digest) if opened else found

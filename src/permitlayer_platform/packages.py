@@ -44,6 +44,7 @@ class Launch:
     sources: tuple[tuple[str, str], ...] = ()  # (option, place): registries, directories and files that decide what is installed under these names
     loads: tuple[str, ...] = ()  # code that the runtime is told to load before the program
     variables: tuple[tuple[str, str], ...] = ()  # those that the command itself sets
+    assigned: tuple[int, ...] = ()  # the positions of the arguments that do nothing but set a variable
     digest: str = ""  # of the whole command, where the subject alone does not say what starts
     unclear: str | None = None  # the word that was not understood
     rest: tuple[str, ...] = ()  # what the server itself receives
