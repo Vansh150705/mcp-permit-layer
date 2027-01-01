@@ -609,6 +609,34 @@ def test_references_are_resolved_only_by_name(core):
     assert dict(core.inventory.with_values(raw, server_id, {"W_TOKEN": "t1"}).headers) == {"Authorization": "Bearer t2", "X-Region": "eu", "X-Extra": "e"}
 
 
+WORD = "q8fj2kd9x7"  # a part of every made-up credential below
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["docker", "run", "-e", f"DB_PASSWORD=correct horse {WORD}", "acme/x"], ["docker", "run", f"--env=DB_PASSWORD=correct horse {WORD}", "acme/x"],
+        ["docker", "run", f"-eDB_PASSWORD=correct horse {WORD}", "acme/x"], ["docker", "run", "--brand-new", "-e", f"DB_PASSWORD=correct -v {WORD}", "acme/x"],
+        ["podman", "run", "--creds", f"ada:{WORD}", "acme/x"], ["docker", "run", "--label", f"token=correct horse {WORD}", "acme/x"],
+        ["env", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"], ["env", f"DB_PASSWORD=correct\n{WORD}", "node", "/s.js"], ["env", f"DB_PASSWORD=correct horse {WORD}"],
+        ["env", f"_TOKEN=correct horse {WORD}", "node", "/s.js"], ["env", "--brand-new", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"],
+        ["env", f"DB_PASSWORD=correct horse {WORD}", "npx", "--brand-new", "good"], ["sudo", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"],
+        ["bash", "-c", f"DB_PASSWORD='correct horse {WORD}' node /s.js"], ["bash", "-c", f'export DB_PASSWORD="correct horse {WORD}"; node /s.js'],
+        ["bash", "-lc", f"DB_PASSWORD={WORD} node /s.js"], ["npx", "-c", f"DB_PASSWORD={WORD} good"],
+        ["npx", "--registry", f"https://ada:{WORD}@r.example", "good"], ["uvx", "--index-url", f"https://r.example/simple?token={WORD}", "good"],
+        ["pipx", "run", "--pip-args", f"--index-url https://ada:{WORD}@r.example/simple", "good"], ["npx", f"--api-key={WORD}", "good"],
+        ["uvx", "--with", f"x @ https://ada:{WORD}@h.example/x.whl", "good"], ["uvx", "--from", f"git+https://ada:{WORD}@h.example/a/b", "good"],
+        ["npx", "mcp-remote", "https://h.example/mcp", "--header", f"Authorization: Bearer correct horse {WORD}"],
+        ["npx", "mcp-remote", "https://h.example/mcp", f"--header=Authorization: Bearer correct horse {WORD}"],
+    ],
+)  # fmt: skip
+def test_a_credential_in_a_command_is_stored_nowhere(core, argv):
+    core.inventory.declare("cursor", "/c", RawServer("x", "stdio", argv[0], tuple(argv[1:])), "ada")
+    for table in core.db.all("SELECT name FROM sqlite_master WHERE type = 'table'"):
+        for row in core.db.all(f"SELECT * FROM {table['name']}"):
+            assert WORD not in str(row), table["name"]
+
+
 @pytest.fixture
 def review(found, places):
     """One server and what becomes of its approval while the file that declares it changes."""

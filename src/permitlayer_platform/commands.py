@@ -451,18 +451,18 @@ def _container(line: _Line) -> Launch:
 
 
 def container_options(command: str, args: Iterable[str]) -> tuple[tuple[str, str], ...]:
-    """The options of the container that a command starts. If the command is unclear, every word that may be one of them."""
+    """The options that decide what the container of a command can reach. If the command is unclear, every word that may be one of them."""
     words = [str(arg) for arg in args]
     found = analyse(command, words)
     if found.unclear is None:
-        return found.container
+        return tuple((name, value) for name, value in found.container if name in programs.CONTAINER_RIGHTS)
     words = " ".join([command, *words]).split()
     start = next((at for at, word in enumerate(words, 1) if executable(word) in _CONTAINER_TOOLS), len(words))
     options = []
     for at in range(start, len(words)):
         name, equals, value = words[at].partition("=")
-        if name.startswith("-"):
-            alone = name in programs.DOCKER_RUN.flags | programs.DOCKER_RUN.maybe or at + 1 == len(words) or words[at + 1].startswith("-")
+        if name in programs.CONTAINER_RIGHTS:
+            alone = name in programs.DOCKER_RUN.maybe or at + 1 == len(words) or words[at + 1].startswith("-")
             following = "" if alone else words[at + 1]
             options.append((name, value if equals else following))
     return tuple(options)

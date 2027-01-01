@@ -353,6 +353,8 @@ DOCKER_RUN = Grammar(
         --ulimit --umask -u --user --userns --uts -v --volume --volume-driver --volumes-from -w --workdir
     """),
 )
+# The options that decide what a container can reach. No other option of a container is recorded.
+CONTAINER_RIGHTS = _names("--privileged --use-api-socket -v --volume --mount --pid --ipc --uts --userns --network --net --cap-add --security-opt")
 PODMAN_RUN = Grammar(
     maybe=_SWITCHES | _names("--env-host --http-proxy --no-hostname --no-hosts --passwd --read-only-tmpfs --replace --rmi --tls-verify --unsetenv-all"),
     values=DOCKER_RUN.values | _names("""

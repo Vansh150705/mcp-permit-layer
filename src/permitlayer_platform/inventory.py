@@ -123,11 +123,13 @@ class Inventory:
             "transport": raw.transport, "command": command, "args": args, "cwd": _shown(raw.cwd), "root": raw.root,
             "url": _shown(raw.url), "env": raw.shapes(raw.env), "headers": raw.shapes(raw.headers),
             "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args) or command != raw.command,
+        # The words of an unclear command are taken apart without knowing what they are, so a part of a credential could be among them.
+        container = container_options(command or "", args) if launch.unclear else container_options(raw.command or "", raw.args)
             "launch": {
                 "runner": launch.runner, **_package(launch), "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
                 "extras": [_package(extra) for extra in launch.extras], "sources": [[option, _shown(place)] for option, place in launch.sources],
-                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_command(f"{name}={value}").partition("=")[2] for name, value in launch.variables},
-                "container": [[option, _shown(value)] for option, value in container_options(raw.command or "", raw.args)], "unclear": unclear and unclear[:200],
+                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_args([f"{name}={value}"])[0].partition("=")[2] for name, value in launch.variables},
+                "container": [[option, _shown(value)] for option, value in container], "unclear": unclear and unclear[:200],
             },
         }  # fmt: skip
 
