@@ -643,10 +643,10 @@ def review(found, places):
     inventory, file = found.inventory, places.home / ".cursor" / "mcp.json"
     write(places.config / "Claude" / "claude_desktop_config.json", {"mcpServers": {}})
 
-    def declare(**entries):
-        write(file, {"mcpServers": {name: {"command": "npx", "args": ["-y", "@acme/gh@1.0.0", *args]} for name, args in entries.items()}})
+    def declare(more=None, **entries):
+        write(file, {"mcpServers": {name: {"command": "npx", "args": ["-y", "@acme/gh@1.0.0", *args], **(more or {})} for name, args in entries.items()}})
         discover(inventory, KEY, "ada")
-        return {d["name"]: d["digest"] for d in inventory.declarations(server)}
+        return {d["name"]: d["review"] for d in inventory.declarations(server)}
 
     def approve(*digests):
         inventory.set_status(server, "approved", "ada", entries=digests)
@@ -685,6 +685,18 @@ def test_entries_are_approved_as_they_were_seen(review):
     assert review.state() == ("changed", set())
 
 
+def test_an_approval_does_not_cover_more_freedom_for_the_client(review):
+    review.approve(*review.declare(gh=["/srv/data"]).values())
+    review.declare({"disabled": True}, gh=["/srv/data"])
+    review.declare(gh=["/srv/data"])
+    assert review.state() == ("approved", {"gh"}), "it was only switched off and on"
+    for more in ({"autoApprove": ["*"]}, {"trust": True}, {"alwaysAllow": ["delete"]}):
+        review.declare(more, gh=["/srv/data"])
+        assert review.state() == ("changed", set()), more
+    review.declare(gh=["/srv/data"])
+    assert review.state() == ("approved", {"gh"}), "what was approved is back"
+
+
 def test_a_later_decision_replaces_an_approval(review):
     one = review.declare(gh=["/srv/data"])
     review.approve(*one.values())
@@ -697,7 +709,7 @@ def test_a_later_decision_replaces_an_approval(review):
 
 def test_status_changes_are_audited_and_declared_servers_stay(found):
     server = found.db.one("SELECT * FROM servers")
-    digests = sorted(d["digest"] for d in found.inventory.declarations(server["id"]))
+    digests = sorted(d["review"] for d in found.inventory.declarations(server["id"]))
     found.inventory.set_status(server["id"], "approved", "ada", "reviewed", entries=digests)
     assert found.inventory.require(server["id"])["status"] == "approved"
     detail = found.audit.page(action="inventory.status")[0]["detail"]

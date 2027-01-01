@@ -226,4 +226,8 @@ MIGRATIONS: tuple[str, ...] = (
         server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, digest TEXT NOT NULL, PRIMARY KEY (server_id, digest)
     ) WITHOUT ROWID;
     """,
+    # 4: what an approval covers also depends on the settings of the client; empty until the next discovery
+    """
+    ALTER TABLE declarations ADD COLUMN review TEXT NOT NULL DEFAULT '';
+    """,
 )

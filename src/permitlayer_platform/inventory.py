@@ -76,7 +76,7 @@ def _package(launch: Launch) -> dict[str, Any]:
 
 
 _DECLARATIONS = (
-    "SELECT d.*, a.digest IS NOT NULL AS approved FROM declarations d LEFT JOIN server_approvals a ON a.server_id = d.server_id AND a.digest = d.digest"
+    "SELECT d.*, a.digest IS NOT NULL AS approved FROM declarations d LEFT JOIN server_approvals a ON a.server_id = d.server_id AND a.digest = d.review"
 )
 
 
@@ -108,6 +108,10 @@ class Inventory:
             sorted([name.lower(), text] for name, text in raw.headers), dict(raw.options).get("envFile"),
         ]  # fmt: skip
         return self._keyed(dumps(body))
+
+    def review(self, raw: RawServer) -> str:
+        """Identifies what a reviewer sees: what would run, and what the client lets it do without asking."""
+        return self._keyed(dumps([self.digest(raw), sorted(dict(raw.options).items())]))
 
     def _keyed(self, text: str) -> str:
         return hmac.new(self._key, text.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -157,7 +161,7 @@ class Inventory:
     def declare(self, client: str, path: str, raw: RawServer, actor: str) -> tuple[str, str, list[Change]]:
         """Record one entry. Returns the server, the declaration and what changed."""
         moment, project = ids.now(), raw.project or ""
-        digest, spec = self.digest(raw), self.spec(raw)
+        digest, review, spec = self.digest(raw), self.review(raw), self.spec(raw)
         changes: list[Change] = []
         with self.db.tx():
             server_id, added = self._server_for(raw, actor)
@@ -170,7 +174,7 @@ class Inventory:
                 self.db.insert(
                     "declarations",
                     {"id": ident, "server_id": server_id, "client": client, "scope": raw.scope, "path": path, "project": project, "name": raw.name,
-                     "digest": digest, "spec": dumps(spec), "enabled": int(raw.enabled), "first_seen_at": moment, "last_seen_at": moment},
+                     "digest": digest, "review": review, "spec": dumps(spec), "enabled": int(raw.enabled), "first_seen_at": moment, "last_seen_at": moment},
                 )  # fmt: skip
                 if not added:
                     changes.append(Change("declaration.added", server_id, name, client, path))
@@ -182,7 +186,7 @@ class Inventory:
                     changes.append(Change("declaration.changed", server_id, name, client, path, detail))
                 self.db.update(
                     "declarations", {"id": ident},
-                    {"server_id": server_id, "digest": digest, "spec": dumps(spec), "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": raw.scope},
+                    {"server_id": server_id, "digest": digest, "review": review, "spec": dumps(spec), "enabled": int(raw.enabled), "last_seen_at": moment, "gone_at": None, "scope": raw.scope},
                 )  # fmt: skip
         return server_id, ident, changes
 
@@ -253,14 +257,14 @@ class Inventory:
     # -- decisions about servers -----------------------------------------------------
 
     def set_status(self, server_id: str, status: str, actor: str, note: str = "", *, entries: Collection[str] = ()) -> None:
-        """Record a decision. An approval names the *entries* that were looked at, by digest, and covers only those."""
+        """Record a decision. An approval names the *entries* that were looked at, each by its "review" digest, and covers only those."""
         if status not in STATUSES:
             raise invalid(f"Unknown status {status!r}.")
         if bool(entries) != (status == "approved"):
             raise invalid("An approval names the entries that were reviewed." if status == "approved" else "Only an approval names entries.")
         with self.db.tx():
             row, entries = self.require(server_id), sorted(set(entries))
-            if not {d["digest"] for d in self.declarations(server_id)}.issuperset(entries):
+            if "" in entries or not {d["review"] for d in self.declarations(server_id)}.issuperset(entries):
                 raise conflict("An entry changed since it was reviewed. Look at the server again.", code="declaration_changed")
             self.db.execute("DELETE FROM server_approvals WHERE server_id = ?", (server_id,))
             for digest in entries:
