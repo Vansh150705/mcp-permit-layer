@@ -261,7 +261,7 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
         report(PLAINTEXT, f"The address is {url.split('?')[0]}.{depends}", fact("Address", url), confidence=certain)
 
     def report_source(option: str, place: str) -> None:
-        severity = "high" if any(map(_unencrypted, _MARK.sub("x", place).split())) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
+        severity = "high" if any(map(_unencrypted, re.split(r"[\s,]+", _MARK.sub("x", place)))) else "medium" if "://" in place else "low"  # a file here is at least under its owner's eyes
         shown = redact_variable(option, place)
         report(OTHER_SOURCE, f"{option} makes packages come from {shown}.", fact("Source", f"{option} {shown}"), detail=option, severity=severity)
 
