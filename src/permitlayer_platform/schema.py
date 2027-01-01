@@ -220,4 +220,10 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX ai_calls_at ON ai_calls(at);
     """,
+    # 3: the entries that the approval of a server covers
+    """
+    CREATE TABLE server_approvals (
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE, digest TEXT NOT NULL, PRIMARY KEY (server_id, digest)
+    ) WITHOUT ROWID;
+    """,
 )
