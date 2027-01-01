@@ -162,6 +162,8 @@ def test_a_setting_in_an_address_is_no_credential(check):
         ("node /srv/s.js", {"UV_INDEX": "http://ada:q8fj2kd9x7@localhost:3141/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "medium"}),
         ("node /srv/s.js", {"UV_INDEX": "http://ada:q8fj2kd9x7@pkgs.example/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "high"}),
         ("node /srv/s.js", {"UV_FIND_LINKS": "https://a.example/x,http://b.example/y"}, {launch.OTHER_SOURCE: "high"}),
+        ("node /srv/s.js", {"UV_INDEX": "http://localhost,x@pkgs.example/simple"}, {launch.LITERAL_SECRET: "high", launch.OTHER_SOURCE: "high"}),  # the host is pkgs.example
+        ("node /srv/s.js", {"UV_FIND_LINKS": "http://localhost:8080,/srv/wheels"}, {launch.OTHER_SOURCE: "medium"}),
         ("/tmp/bin/node /srv/s.js", {}, {launch.TEMPORARY_PATH: "medium"}),
         ("npx mcp-remote@1.0.0 http://h.example/mcp", {}, {launch.PLAINTEXT: "high"}),
         ("npx mcp-remote@1.0.0 http://h.example\\@localhost/mcp", {}, {launch.UNCLEAR: "medium"}),
