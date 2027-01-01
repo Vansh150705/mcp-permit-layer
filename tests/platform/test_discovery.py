@@ -619,7 +619,7 @@ WORD = "q8fj2kd9x7"  # a part of every made-up credential below
         ["docker", "run", f"-eDB_PASSWORD=correct horse {WORD}", "acme/x"], ["docker", "run", "--brand-new", "-e", f"DB_PASSWORD=correct -v {WORD}", "acme/x"],
         ["podman", "run", "--creds", f"ada:{WORD}", "acme/x"], ["docker", "run", "--label", f"token=correct horse {WORD}", "acme/x"],
         ["env", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"], ["env", f"DB_PASSWORD=correct\n{WORD}", "node", "/s.js"], ["env", f"DB_PASSWORD=correct horse {WORD}"],
-        ["env", f"_TOKEN=correct horse {WORD}", "node", "/s.js"], ["env", "--brand-new", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"],
+        ["bash", "-e", f"DB_PASSWORD=correct horse {WORD}"], ["env", f"_TOKEN=correct horse {WORD}", "node", "/s.js"], ["env", "--brand-new", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"],
         ["env", f"DB_PASSWORD=correct horse {WORD}", "npx", "--brand-new", "good"], ["sudo", f"DB_PASSWORD=correct horse {WORD}", "node", "/s.js"],
         ["bash", "-c", f"DB_PASSWORD='correct horse {WORD}' node /s.js"], ["bash", "-c", f'export DB_PASSWORD="correct horse {WORD}"; node /s.js'],
         ["bash", "-lc", f"DB_PASSWORD={WORD} node /s.js"], ["npx", "-c", f"DB_PASSWORD={WORD} good"],

@@ -282,6 +282,7 @@ def test_what_a_package_or_image_is_told_to_start_is_part_of_the_identity(first,
         ["uvx", "svn+https://correcthorse@h.example/a"],
         ["uvx", "--from", "git+https://[broken", "b"],
         ["uvx", "good@evil"],  # uv takes what is no version for a directory
+        ["node", "TOKEN=x", "/srv/s.js"],  # "env" is missing, so that is the name of the script
         ["uvx", "good @ 1.0"],
         ["uvx", "--with", "evil@latest", "good"],  # and there, whatever it is
         ["pipx", "run", "good@1.0"],

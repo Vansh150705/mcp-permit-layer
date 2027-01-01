@@ -171,6 +171,8 @@ class _Line:
         """A script, a program or a directory on this machine. A program that *fetches* also takes an address."""
         if not path.strip() or SCHEME.match(path) and (not fetches or not WEB.match(path) or fault(path)):
             raise Unclear(path)
+        if re.match(r"[A-Za-z_]\w*=", path):  # a variable, which only env or a shell would set
+            raise Unclear(path)
         if SCHEME.match(path):
             return Launch(runner, f"script:{normal_url(path)}", package=normal_url(path), pinned=False, origin="url", rest=tuple(rest))
         if path == "-":  # what comes in
