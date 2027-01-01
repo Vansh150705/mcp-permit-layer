@@ -216,15 +216,21 @@ def test_hostile_input_takes_linear_time(start, unit):
 def growth(work, start, unit):
     """How much longer *work* takes for four times the text: about 4 when it is linear, 16 when it is quadratic.
 
-    Processor time, so that other programs on the machine change nothing.
+    Processor time, so that other programs on the machine change nothing. Its
+    clock can move in steps of 16 ms, so the text grows until the time for it
+    is well above that, however fast the machine is.
     """
-    times = []
-    for size in (50_000, 200_000):
+
+    def spent(size):
         text = start + unit * (size // len(unit))
         before = time.process_time()
         work(text)
-        times.append(time.process_time() - before)
-    return times[1] / max(times[0], 0.03)
+        return time.process_time() - before
+
+    size, enough = 50_000, 0.04  # three steps of that clock
+    while (base := spent(size)) < enough and size < 400_000:
+        size *= 2
+    return spent(4 * size) / max(base, enough)
 
 
 def test_the_growth_of_a_quadratic_search_is_noticed():
