@@ -19,12 +19,11 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
-import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from permitlayer_platform import ids
+from permitlayer_platform import addresses, ids
 from permitlayer_platform.audit import AuditTrail
 from permitlayer_platform.auth import Principal
 from permitlayer_platform.clients import Places, known_files, known_trees
@@ -77,17 +76,16 @@ def normal_path(text: str) -> Path:
 
 
 def origin_of(url: str) -> tuple[str, str, int]:
-    """(scheme, host, port) of an http(s) URL. Refuses credentials and anything else in the authority."""
+    """(scheme, host, port) of an http(s) URL. Refuses credentials, and whatever programs would not read in the same way."""
     try:
-        parts = urllib.parse.urlsplit(url.strip())
-        port = parts.port
+        parts = addresses.split(url)
     except ValueError as exc:
-        raise invalid("That is not a valid URL.") from exc
+        raise invalid(f"That address is not clear: {exc}.") from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise invalid("Give an http:// or https:// URL.")
     if parts.username is not None or parts.password is not None:
         raise invalid("Leave credentials out of the URL.")
-    return parts.scheme, parts.hostname.rstrip(".").lower(), port or (443 if parts.scheme == "https" else 80)
+    return parts.scheme, parts.hostname.rstrip(".").lower(), parts.port or (443 if parts.scheme == "https" else 80)
 
 
 def format_origin(origin: tuple[str, str, int]) -> str:

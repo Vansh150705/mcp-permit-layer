@@ -12,13 +12,13 @@ import os
 import re
 import sys
 import tomllib
-import urllib.parse
 from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from permitlayer_platform import jsonc
+from permitlayer_platform.addresses import fault
 from permitlayer_platform.commands import absolute
 from permitlayer_platform.redact import describe_value, redact, storable
 
@@ -84,10 +84,8 @@ class RawServer:
                 raise ValueError(f"a value is longer than {MAX_TEXT} characters")
             if text and ("\0" in text or storable(text) != text):
                 raise ValueError("a value holds a character that no program can be given")
-        try:
-            urllib.parse.urlsplit(self.url or "")
-        except ValueError:
-            raise ValueError("the address is not a URL") from None  # the original message repeats the address, with any password in it
+        if reason := fault(self.url or ""):
+            raise ValueError(f"its address is not clear: {reason}")
 
     def placed(self) -> "RawServer":
         """The entry as its client starts it: with the name for its directory filled in and, if it belongs to a project, in that project.

@@ -159,7 +159,7 @@ _PATTERNS: tuple[tuple[str, bool, Callable[[str], bool] | None, re.Pattern[str]]
         ),
         (
             "credential in a URL", False, _plausible,  # https://TOKEN@host, also with a filler for the password
-            r"(?i)\b(?!(?:git\+)?ssh:)[a-z][a-z0-9+.-]{1,20}://(?P<s>[^\s/:@?#'\"<>{}]{8,256}+)(?=(?::[^\s/@'\"]{0,256}+)?@)",
+            r"(?i)\b(?!(?:git\+)?ssh:)[a-z][a-z0-9+.-]{1,20}://(?P<s>[^\s/\\:@?#'\"<>{}]{8,256}+)(?=(?::[^\s/@'\"]{0,256}+)?@)",
         ),
         (
             "credential in a URL", False, _plausible,
@@ -252,7 +252,7 @@ def _redact_address(url: str) -> str:
         return f"{lead}{name}={hide(value)}"
 
     scheme, _, rest = url.partition("://")
-    authority, path, query = re.match(r"([^/?#]*)([^?#]*)(.*)\Z", rest, re.DOTALL).groups()
+    authority, path, query = re.match(r"([^/\\?#]*)([^?#]*)(.*)\Z", rest, re.DOTALL).groups()  # a backslash ends the host for Node
     user, at, host = authority.rpartition("@")
     name, colon, password = user.partition(":")
     if _own(name) and not is_placeholder(name) and (_plausible(name) or not colon and re.search(r"(?i)https?\Z", scheme)):
