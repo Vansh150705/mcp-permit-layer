@@ -27,7 +27,7 @@ from permitlayer_platform import clients, ids
 from permitlayer_platform.addresses import PERCENT_NAME
 from permitlayer_platform.audit import AuditTrail
 from permitlayer_platform.clients import Client, Parsed, RawServer
-from permitlayer_platform.commands import Launch, analyse, display_name, for_url
+from permitlayer_platform.commands import Launch, analyse, container_options, display_name, for_url
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, conflict, invalid, not_found
 from permitlayer_platform.redact import redact, redact_args, redact_command, redact_obj
@@ -71,6 +71,10 @@ def _shown(text: str | None) -> str | None:
     return redact_command(text) if text else None
 
 
+def _package(launch: Launch) -> dict[str, Any]:
+    return {"ecosystem": launch.ecosystem, "package": _shown(launch.package), "version": _shown(launch.version), "pinned": launch.pinned, "origin": launch.origin}
+
+
 _DECLARATIONS = (
     "SELECT d.*, a.digest IS NOT NULL AS approved FROM declarations d LEFT JOIN server_approvals a ON a.server_id = d.server_id AND a.digest = d.digest"
 )
@@ -111,14 +115,19 @@ class Inventory:
     def spec(self, raw: RawServer) -> dict[str, Any]:
         """What is stored about an entry: everything except secret values."""
         launch = launch_of(raw)
-        args = redact_args(raw.args)
+        command, args = _shown(raw.command), redact_args(raw.args)
+        unclear = launch.unclear
+        if unclear and not any(unclear in text for text in (command or "", *args)):  # it holds what the entry as it is shown does not
+            unclear = "[redacted]"
         return {
-            "transport": raw.transport, "command": _shown(raw.command), "args": args, "cwd": _shown(raw.cwd), "root": raw.root,
+            "transport": raw.transport, "command": command, "args": args, "cwd": _shown(raw.cwd), "root": raw.root,
             "url": _shown(raw.url), "env": raw.shapes(raw.env), "headers": raw.shapes(raw.headers),
-            "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args) or _shown(raw.command) != raw.command,
+            "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args) or command != raw.command,
             "launch": {
-                "runner": launch.runner, "ecosystem": launch.ecosystem, "package": _shown(launch.package), "version": _shown(launch.version),
-                "pinned": launch.pinned, "origin": launch.origin, "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
+                "runner": launch.runner, **_package(launch), "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
+                "extras": [_package(extra) for extra in launch.extras], "sources": [[option, _shown(place)] for option, place in launch.sources],
+                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_command(f"{name}={value}").partition("=")[2] for name, value in launch.variables},
+                "container": [[option, _shown(value)] for option, value in container_options(raw.command or "", raw.args)], "unclear": unclear and unclear[:200],
             },
         }  # fmt: skip
 
