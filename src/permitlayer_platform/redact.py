@@ -238,7 +238,16 @@ _PARAMETER = re.compile(r"([?&;#])([^=&;#]{1,200})=([^&;#]+)")
 _PARAMETER_NAMES = ("key", "sig", "code", "jwt", "hmac")  # beyond what ``is_secret_name`` knows
 
 
-_USER_IN_ADDRESS = re.compile(r"(?i)[a-z][a-z0-9+.-]{0,30}://[^/\\?#@\s]{1,500}@")
+_USER_IN_ADDRESS = re.compile(r"://[^/\\?#@\s]+@")
+
+
+def _decoded(text: str) -> str:
+    """*text* with its percent signs resolved, also where those were encoded again."""
+    for _ in range(4):
+        text, before = urllib.parse.unquote(text), text
+        if text == before:
+            break
+    return text
 
 
 def _redact_address(url: str) -> str:
@@ -251,8 +260,6 @@ def _redact_address(url: str) -> str:
         lead, name, value = match.groups()
         own = _own(urllib.parse.unquote(value))
         named = is_secret_name(name) or name.lower() in _PARAMETER_NAMES
-        if own != value and _USER_IN_ADDRESS.search(own):  # an address of its own, encoded
-            return f"{lead}{name}={hide(value)}"
         if not own or is_placeholder(own) or not (named and not _is_setting(name, own) or is_generated(own) or re.match(r"eyJ[\w+/=-]{17,}\Z", own)):
             return match[0]
         return f"{lead}{name}={hide(value)}"
@@ -264,6 +271,9 @@ def _redact_address(url: str) -> str:
     if _own(name) and not is_placeholder(name) and (_plausible(name) or not colon and re.search(r"(?i)https?\Z", scheme)):
         name = hide(name)
     if _own(password) and not is_placeholder(password):
+    behind = path + query
+    if len(_USER_IN_ADDRESS.findall(_decoded(behind))) > len(_USER_IN_ADDRESS.findall(behind)):  # another address, encoded
+        return f"{scheme}://{name}{colon}{password}{at}{host}{behind[0]}{hide(behind[1:])}"
         password = hide(password)
     path = re.sub(r"[^/]{24,}", lambda m: hide(m[0]) if is_generated(urllib.parse.unquote(m[0])) else m[0], path)
     return f"{scheme}://{name}{colon}{password}{at}{host}{path}{_PARAMETER.sub(parameter, query)}"
