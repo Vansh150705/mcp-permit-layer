@@ -238,6 +238,9 @@ _PARAMETER_NAMES = ("key", "sig", "code", "jwt", "hmac")  # beyond what ``is_sec
 
 
 def _redact_address(url: str) -> str:
+_USER_IN_ADDRESS = re.compile(r"(?i)[a-z][a-z0-9+.-]{0,30}://[^/\\?#@\s]{1,500}@")
+
+
     """A text that is one address, without its credentials: here their place alone says what they are."""
 
     def hide(part: str) -> str:
@@ -248,6 +251,8 @@ def _redact_address(url: str) -> str:
         own = _own(urllib.parse.unquote(value))
         named = is_secret_name(name) or name.lower() in _PARAMETER_NAMES
         if not own or is_placeholder(own) or not (named and not _is_setting(name, own) or is_generated(own) or re.match(r"eyJ[\w+/=-]{17,}\Z", own)):
+        if own != value and _USER_IN_ADDRESS.search(own):  # an address of its own, encoded
+            return f"{lead}{name}={hide(value)}"
             return match[0]
         return f"{lead}{name}={hide(value)}"
 
