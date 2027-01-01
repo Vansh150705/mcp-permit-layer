@@ -73,7 +73,15 @@ These decide whether PermitCheck can be used on real deployments.
   and runs without a checkout (README, "Without a checkout").
 * Results export to mcp-defense-bench (oracle §11).
 
-## Not planned
+## The platform around it
+
+Finding MCP servers, assessing them, a policy engine and a gateway for daily
+use are built around PermitCheck, not into it. Their design and the status of
+each part are in [`docs/platform/ARCHITECTURE.md`](docs/platform/ARCHITECTURE.md).
+Heuristic checks belong there, and none of them can change a PermitCheck
+verdict.
+
+## Not planned for PermitCheck
 
 * Measuring whether a model resists prompt injection.
 * Phrase or classifier-based detection of poisoned tool descriptions.

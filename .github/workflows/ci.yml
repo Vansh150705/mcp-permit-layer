@@ -38,9 +38,9 @@ jobs:
         shell: bash
         run: $PY scripts/relock.py --check
 
-      - name: Unit, integration, SDK characterization and independence tests
+      - name: Unit, integration, SDK characterization, independence and platform tests
         shell: bash
-        run: $PY -m pytest tests/unit tests/integration tests/sdk_characterization tests/independence -q
+        run: $PY -m pytest tests/unit tests/integration tests/sdk_characterization tests/independence tests/platform -q
 
       - name: End-to-end tests (real process trees)
         shell: bash

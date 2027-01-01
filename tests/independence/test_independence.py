@@ -78,6 +78,20 @@ def test_canary_depends_only_on_stdlib_the_core_and_its_pinned_extras():
         assert {top(n) for n in names} <= allowed, path
 
 
+def test_nothing_else_imports_the_platform():
+    for package in ("permitcheck", "permitcheck_canary", "permitcheck_targets", "permitlayer", "permitlayer_mutants"):
+        for path, names in imports_of(package).items():
+            assert not {n for n in names if top(n) == "permitlayer_platform"}, path
+
+
+def test_platform_depends_only_on_stdlib_this_repository_and_its_pinned_extra():
+    allowed = STDLIB | {"permitlayer_platform", "permitlayer", "permitcheck", "cryptography", "__future__"}
+    found = imports_of("permitlayer_platform")
+    assert found, "the package has moved"
+    for path, names in found.items():
+        assert {top(n) for n in names} <= allowed, path
+
+
 def test_test_only_dependencies_stay_out_of_runtime_code():
     for package in ("permitcheck", "permitcheck_canary", "permitlayer", "permitlayer_mutants", "permitcheck_targets"):
         for path, names in imports_of(package).items():
@@ -92,6 +106,7 @@ def test_runtime_dependency_declarations_match_the_imports():
     extras = project["optional-dependencies"]
     assert {r.split("==")[0] for r in extras["canary"]} == {"mcp", "mcp-types", "anyio"}
     assert {r.split("==")[0] for r in extras["gateway"]} == {"mcp", "mcp-types", "anyio", "pydantic"}
+    assert {r.split("==")[0] for r in extras["platform"]} == {"cryptography"}
     assert all("==" in r for group in extras.values() for r in group), "every pin is exact"
 
 

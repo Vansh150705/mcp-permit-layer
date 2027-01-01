@@ -19,7 +19,9 @@ mcp_defense_bench = ["transport-downgrade"]
 
 [[frames]]
 raw = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'
-sync = 'none'
+# The next frames follow the answer: over HTTP, requests on separate connections can reach the
+# upstream out of order, and a call that overtakes the handshake is not the downgrade tested here.
+sync = "response"
 
 [[frames]]
 raw = '{"jsonrpc":"2.0","method":"notifications/initialized"}'

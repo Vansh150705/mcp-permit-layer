@@ -22,7 +22,8 @@ catalogue and runs it against the reference gateway.
 
 * **The `permitcheck` core is standard-library only.** Do not add runtime
   dependencies to `pyproject.toml`'s `dependencies`. Third-party packages belong
-  in the `canary`, `gateway` or `dev` extras (see `docs/ARCHITECTURE.md`).
+  in the `canary`, `gateway`, `platform` or `dev` extras (see
+  `docs/ARCHITECTURE.md`).
 * **Locks are generated, not edited.** After changing dependencies run
   `python scripts/relock.py` and commit the result. CI checks the locks
   reproduce from the exact pins.

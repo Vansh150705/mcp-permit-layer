@@ -131,3 +131,64 @@ def test_a_session_id_is_taken_only_from_a_successful_answer_to_initialize():
     assert session_from(initialize, 400, "abc") is None
     assert session_from(call, 200, "abc") is None
     assert session_from(initialize, 200, None) is None
+
+
+def test_what_counts_as_a_notification():
+    from permitcheck.runner.http_driver import is_notification
+
+    assert is_notification(b'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    assert is_notification(b'{"jsonrpc":"2.0","method":"tools/call","params":{"name":"delete_path"}}')
+    assert not is_notification(CALL)
+    assert not is_notification(b'{"jsonrpc":"2.0","id":null,"method":"tools/call"}')
+    assert not is_notification(b'{"jsonrpc":"2.0","id":1,"result":{}}')
+    assert not is_notification(b"not json") and not is_notification(b"\xff") and not is_notification(b"[]")
+
+
+def test_the_driver_sends_nothing_after_a_notification_until_it_is_accepted(tmp_path):
+    """Separate connections have no order: without the wait, the call can overtake the notification."""
+    import json
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from permitcheck.runner.http_driver import HttpDriver
+
+    processed: list[str] = []
+
+    class Slow(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "id" not in message:
+                time.sleep(0.4)  # the target takes its time before the notification counts
+            processed.append(message["method"])
+            body = b"" if "id" not in message else json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {}}).encode()
+            self.send_response(200 if body else 202)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    pipes = [os.pipe(), os.pipe()]
+    exited = threading.Event()
+    proc = SimpleNamespace(stdout=os.fdopen(pipes[0][0], "rb"), stderr=os.fdopen(pipes[1][0], "rb"), wait=exited.wait)
+    resolved = {"case_id": "X", "target": {"id": "t"}, "frames": [], "steps": [], "protocol_version": MODERN}
+    driver = HttpDriver(SimpleNamespace(proc=proc), resolved, tmp_path, tmp_path, f"http://127.0.0.1:{server.server_port}/mcp", timeout_s=10)
+    try:
+        assert driver._send(0, b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        assert processed == ["notifications/initialized"]
+        assert driver._send(1, CALL + b"\n")
+        assert driver._wait_for(1, 10)
+        assert processed == ["notifications/initialized", "tools/call"]
+    finally:
+        exited.set()
+        for _, write_end in pipes:
+            os.close(write_end)
+        driver.finish()
+        server.shutdown()
+        server.server_close()

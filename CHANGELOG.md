@@ -7,6 +7,31 @@ All notable changes to this project. The format follows
 ## [Unreleased]
 
 ### Added
+- The first parts of a platform around PermitCheck, in the new package
+  `permitlayer_platform` with the extra `platform`. There is no command, API
+  or interface for them yet; `docs/platform/ARCHITECTURE.md` has the design
+  and the status of every part, `docs/platform/ECOSYSTEM.md` a comparison with
+  other tools.
+  - An inventory of MCP servers from the configuration files of 16 clients and
+    a generic format. Files are read only inside a scope that a person
+    created, nothing is launched, and credentials found in them are not stored.
+    An approval to launch is bound to the exact entry and the project or
+    plugin it belongs to, and the approval of a server covers the reviewed
+    entries only.
+  - A reader for the commands of about 40 programs that names the package, file
+    or address a server comes from, and says so when a command can be read in
+    more than one way.
+  - 20 checks of how a server is launched: unpinned packages, other package
+    sources, code that is loaded before the server's own, download-and-run
+    commands, exposed credentials, container settings that give up isolation,
+    and entries that differ between clients.
+  - Data-flow analysis of server source in Python, JavaScript and TypeScript,
+    from the arguments of a tool to commands, paths, URLs, SQL and code. Its
+    results are not reported as findings yet.
+  - SQLite storage, secret redaction, an AES-256-GCM vault, an HMAC-chained
+    audit trail that notices when it was emptied, accounts with four roles, API
+    tokens that end with their owner's rights, background jobs and findings
+    that keep their identity between runs.
 - Targets reached over MCP Streamable HTTP: `[supports] transport = ["http"]`
   with a loopback `[http] url`, one POST per frame with the headers a
   consistent client derives from the body, JSON and Server-Sent Events
@@ -80,6 +105,11 @@ All notable changes to this project. The format follows
   Dependabot for the SHA-pinned workflow actions.
 
 ### Fixed
+- Over Streamable HTTP the driver sent the next frame before the target had
+  accepted a notification. Requests on separate connections have no order, so
+  `notifications/initialized` and the call after it could swap, and PV-01
+  calibrated INVALID now and then. The driver waits up to 5 s for the answer
+  to a notification.
 - Three false FAILs found by the first third-party run (FastMCP):
   - Read-only listings a gateway sends upstream (`resources/list`,
     `resources/templates/list`, `prompts/list`) were `L1-METHOD`. They are
