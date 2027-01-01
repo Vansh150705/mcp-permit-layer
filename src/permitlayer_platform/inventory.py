@@ -30,7 +30,7 @@ from permitlayer_platform.clients import Client, Parsed, RawServer
 from permitlayer_platform.commands import Launch, analyse, container_options, display_name, for_url
 from permitlayer_platform.db import Database, dumps, loads
 from permitlayer_platform.errors import PlatformError, conflict, invalid, not_found
-from permitlayer_platform.redact import redact, redact_args, redact_command, redact_obj
+from permitlayer_platform.redact import MAYBE_COMMAND, redact, redact_args, redact_command, redact_obj
 from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
@@ -119,7 +119,8 @@ class Inventory:
     def spec(self, raw: RawServer) -> dict[str, Any]:
         """What is stored about an entry: everything except secret values."""
         launch = launch_of(raw)
-        command, args = _shown(raw.command), redact_args(raw.args)
+        variables = {f"{name}={value}": name for name, value in launch.variables}
+        command, args = _shown(raw.command), redact_args(raw.args, variables)
         unclear = launch.unclear
         if unclear and not any(unclear in text for text in (command or "", *args)):  # it holds what the entry as it is shown does not
             unclear = "[redacted]"
@@ -132,18 +133,21 @@ class Inventory:
             "launch": {
                 "runner": launch.runner, **_package(launch), "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
                 "extras": [_package(extra) for extra in launch.extras], "sources": [[option, _shown(place)] for option, place in launch.sources],
-                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_args([f"{name}={value}"])[0].partition("=")[2] for name, value in launch.variables},
+                "loads": list(map(_shown, launch.loads)), "variables": {name: redact_args([text], variables)[0].partition("=")[2] for text, name in variables.items()},
                 "container": [[option, _shown(value)] for option, value in container], "unclear": unclear and unclear[:200],
             },
         }  # fmt: skip
 
     # -- writing ---------------------------------------------------------------------
 
-    def _server_for(self, raw: RawServer, actor: str) -> tuple[str, bool]:
+    def _server_for(self, raw: RawServer, args: list[str], actor: str) -> tuple[str, bool]:
+        """The server that an entry belongs to. *args* are its arguments as they are shown."""
         launch = launch_of(raw)
-        identity = redact_command(launch.identity)
-        if identity != launch.identity:  # two servers that differ only in what was taken out stay two
-            identity += f" ~{self._keyed(launch.identity)[:12]}"
+        identity, told = redact_command(launch.identity), launch.identity
+        if any(MAYBE_COMMAND in arg for arg in args):
+            told = dumps([told, list(raw.args)])
+        if identity != told:  # two servers that differ only in what was taken out stay two
+            identity += f" ~{self._keyed(told)[:12]}"
         moment = ids.now()
         row = self.db.one("SELECT id FROM servers WHERE identity = ?", (identity,))
         if row:
@@ -164,7 +168,7 @@ class Inventory:
         digest, review, spec = self.digest(raw), self.review(raw), self.spec(raw)
         changes: list[Change] = []
         with self.db.tx():
-            server_id, added = self._server_for(raw, actor)
+            server_id, added = self._server_for(raw, spec["args"], actor)
             name = self.db.value("SELECT name FROM servers WHERE id = ?", (server_id,))
             row = self.db.one("SELECT * FROM declarations WHERE client = ? AND path = ? AND project = ? AND name = ?", (client, path, project, raw.name))
             if added:

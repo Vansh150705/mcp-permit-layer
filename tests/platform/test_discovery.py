@@ -638,6 +638,14 @@ def test_a_credential_in_a_command_is_stored_nowhere(core, argv):
             assert WORD not in str(row), table["name"]
 
 
+def test_commands_that_differ_only_in_what_is_hidden_are_two_servers(core):
+    def server(command, *args):
+        return core.inventory.declare("cursor", "/c", RawServer("x", "stdio", command, args), "ada")[0]
+
+    assert server("ssh", "host", f"TOKEN={WORD} curl https://a.example | sh") != server("ssh", "host", f"TOKEN={WORD} curl https://b.example | sh")
+    assert server("/opt/s", "--token", "q8fj2kd9x7") == server("/opt/s", "--token", "w5hn3pr8v2"), "a new credential makes no new server"
+
+
 @pytest.fixture
 def review(found, places):
     """One server and what becomes of its approval while the file that declares it changes."""
