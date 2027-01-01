@@ -212,12 +212,42 @@ def test_an_at_sign_behind_an_address_makes_no_credential(text):
     [
         "sqlserver://db:1433;database=x;user=sa;password=correcthorse;encrypt=true", "DATABASE_URL=sqlserver://db:1433;user=ada@db;password=correcthorse", "jdbc:sqlserver://db;user=sa;password=correcthorse",
         "JDBC_URL=jdbc:sqlserver://db:1433;user=sa;password=correcthorse;encrypt=true", "Server=db;User Id=sa;Password=correcthorse", "X=Server=tcp:db,1433;User Id=ada@db; Password=correcthorse;Encrypt=true",
-        "--connection-string=Server=db;Pwd=correcthorse;Encrypt=true", "sqlserver://sa:correcthorse@db:1433?database=x",
+        "--connection-string=Server=db;Pwd=correcthorse;Encrypt=true", "sqlserver://sa:correcthorse@db:1433?database=x", "Dbq=C:\\x.mdb;Uid=sa;Pwd=correcthorse;",
     ],
 )  # fmt: skip
 def test_a_connection_string_loses_its_password_and_nothing_else(text):
     (shown,) = redact_args([text])
     assert re.sub(r"\[redacted[^\]]*\]", "correcthorse", shown) == text and shown != text and redact_args([shown]) == [shown]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Server=db;Password="it""s;correcthorse";Encrypt=true', "Server=db;Password='it''s;correcthorse'", "Driver=x;Server=db;Pwd={it}}s;correcthorse};Encrypt=yes", 'Server=db;Password="it"s-correcthorse;Encrypt=true',
+        "https://ada:4821;pw=correcthorse@h.example/x", "X=postgres://ada:4821;pw=correcthorse@h.example/x", "a https://ada:4821;pw=correcthorse@h.example/x", "https://p.example/https://ada:" + "x" * 300 + "correcthorse@h.example/x",
+        "Server=db;Password=a;;correcthorse;Encrypt=true", 'Server=db;Password=\\"it;correcthorse\\";Encrypt=true', "https://h.example:443;v=1/?api_key=correcthorse7", "jdbc:impala://h.example:443;AuthMech=3;UID=ada;PWD=p@s?correcthorse", "amqps://h.example:5671;PWD=a/correcthorse",
+    ],
+)  # fmt: skip
+def test_no_part_of_a_password_is_left_over(text):
+    (shown,) = redact_args([text])
+    assert "correcthorse" not in shown and redact_args([shown]) == [shown], shown
+    quoted = "'" + text + "'" if "'" not in text else '"' + text + '"'
+    (_, shell) = redact_args(["-c", f"server --to {quoted} --port 80"])
+    assert "correcthorse" not in shell and shell.startswith("server --to ") and shell.endswith(" --port 80"), shell
+
+
+@pytest.mark.parametrize("password", ["a&correcthorse", "a;correcthorse", "it's-correcthorse", "a b correcthorse", "a|correcthorse", "a>correcthorse", "a)correcthorse", "a`correcthorse", "a,correcthorse"])
+def test_a_quoted_word_in_a_command_is_one_argument(password):
+    quoted = f"'{password}'" if "'" not in password else f'"{password}"'
+    for command in (f"server --password {quoted} --port 80", f"server --password={quoted} --port 80", f"server -x 'y' && DB_PASSWORD={quoted} server --port 80", f"{quoted[0]}password={password}{quoted[0]} --port 80",
+                    f"server {quoted[0]}Server=db;Password={password.replace(';', ',')};Encrypt=true{quoted[0]} --port 80", f"bash -c \"server --password '{password.replace(chr(39), '')}'\" --port 80"):  # fmt: skip
+        (_, shown) = redact_args(["-c", command])
+        assert "correcthorse" not in shown and shown.endswith(" --port 80") and redact_args(["-c", shown]) == ["-c", shown], shown
+    for command in ("server --password '$PASS' --user 'a b'", "server 'Server=db;Password=${PASS};Encrypt=true'", "node -e 'start({a: 1})' \"C:\\a b\\c.js\"", "x 'it' \"is\" --to 'a;b'", "echo it's",
+                    "TOKEN=$(cat /run/t) node s.js", "PASSWORD=`pass x` server", "x --password `pass x`", "x --password | y", "server \"--api-key=$KEY\" --to \"$A:$B\""):  # fmt: skip
+        assert redact_args(["-c", command]) == ["-c", command]
+    command = r"""powershell -Command "& 'C:\x y\s.ps1' -Say \"hi\" -Password 'a;b'" """
+    assert redact_args(["-c", command])[1] == command.replace("'a;b'", "'[redacted value, 3 chars]'"), "only the password changes"
 
 
 def test_a_connection_string_without_a_password_stays_visible():
@@ -252,6 +282,13 @@ def test_redaction_is_total_and_stable(text):
     assert redact(once) == once
     (argument,) = redact_args([text])
     assert redact_args([argument]) == [argument]
+    command = redact_args(["-c", text])
+    assert redact_args(command) == command
+
+
+@pytest.mark.parametrize("unit", ["a='b c' ", "'", '"\\"', "\\\"", "-c 'x", ";pwd={", ";pwd='a", "$(a="])
+def test_a_hostile_command_takes_linear_time(unit):
+    assert growth(lambda text: redact_args(["-c", text]), "host=x", unit) < 8
 
 
 @pytest.mark.parametrize(

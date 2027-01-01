@@ -127,7 +127,7 @@ def _literal(value: str) -> bool:
     return not (value.startswith(_CODE) or _is_path(value) or _SETTING.match(value))
 
 
-_PORT_AND_SETTINGS = re.compile(r"\d{1,5};\w{1,40}=")  # sqlserver://host:1433;user=ada@host: nothing in front of this "@" is a password
+_SQLSERVER = r"sqlserver://[^\s/?#@:;]*(?::\d{1,5})?;\w{1,40}="  # host:1433;user=ada@host;password=…: what is in front of this "@" is no password
 
 
 # -- finding them in text ------------------------------------------------------------------------
@@ -158,8 +158,8 @@ _PATTERNS: tuple[tuple[str, bool, Callable[[str], bool] | None, re.Pattern[str]]
         ("JWT", True, None, r"\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{0,1000}"),
         ("Azure storage key", True, None, r"\bAccountKey=(?P<s>[A-Za-z0-9+/]{86}==)"),
         (
-            "password in a URL", True, lambda text: not _PORT_AND_SETTINGS.match(text),
-            r"(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"]{0,128}+:(?P<s>[^\s/@'\"{]{3,256}+|\$\{[^\s{}]{1,200}:-[^\s{}]{3,200}\})@",
+            "password in a URL", True, None,
+            rf"(?i)\b(?!{_SQLSERVER})" r"[a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"]{0,128}+:(?P<s>[^\s/@'\"{]{3,256}+|\$\{[^\s{}]{1,200}:-[^\s{}]{3,200}\})@",
         ),
         (
             "credential in a URL", False, _plausible,  # https://TOKEN@host, also with a filler for the password
@@ -268,8 +268,8 @@ def _redact_address(url: str) -> str:
         return f"{lead}{name}={hide(value)}"
 
     scheme, _, rest = url.partition("://")
-    if settings := re.match(r"[^/\\?#@:;]*(?::\d{1,5})?(?=;\w{1,40}=)", rest):
-        return f"{scheme}://{settings[0]}{_LISTED.sub(_redact_setting, rest[settings.end():])}"
+    if re.match(rf"(?i){_SQLSERVER}", url):
+        return f"{scheme}://{_hide_settings(rest)}"
     authority, path, query = re.match(r"([^/\\?#]*)([^?#]*)(.*)\Z", rest, re.DOTALL).groups()  # a backslash ends the host for Node
     user, at, host = authority.rpartition("@")
     name, colon, password = user.partition(":")
@@ -280,9 +280,9 @@ def _redact_address(url: str) -> str:
     behind = path + query
     plain = len(_USER_IN_ADDRESS.findall(behind))
     if any(len(_USER_IN_ADDRESS.findall(text)) > plain for text in _decodings(behind)):  # another address, encoded
-        return f"{scheme}://{name}{colon}{password}{at}{host}{behind[0]}{hide(behind[1:])}"
+        return f"{scheme}://{name}{colon}{password}{at}{_hide_settings(host)}{behind[0]}{hide(behind[1:])}"
     path = re.sub(r"[^/]{24,}", lambda m: hide(m[0]) if is_generated(urllib.parse.unquote(m[0])) else m[0], path)
-    return f"{scheme}://{name}{colon}{password}{at}{host}{path}{_PARAMETER.sub(parameter, query)}"
+    return f"{scheme}://{name}{colon}{password}{at}{_hide_settings(host + path)}{_PARAMETER.sub(parameter, query)}"
 
 
 def redact_obj(value: Any, *, _name: str = "", _depth: int = 0) -> Any:
@@ -358,38 +358,91 @@ _HEADER_INSIDE = re.compile(
 )
 
 
-_USER_INSIDE = re.compile(  # also with quotation marks and ";", unless they belong to the text around it: {"url":"https://a","to":"b@c"}, https://a;user=b@c
-    r"://((?:[^\s/\\?#@:\";]|\"(?![,:;)}\]\s])|;(?!\w{1,40}=))*):((?:[^\s/\\?#\";]|\"(?![,:;)}\]\s])|;(?!\w{1,40}=))+)@"
+_USER_INSIDE = re.compile(  # also with quotation marks, unless they belong to the text around it: {"url":"https://a:80","to":"b@c"}
+    rf"(?i)(?:(?<!sqlserver)|(?<=sqlserver)(?!{_SQLSERVER[9:]}))" r"://((?:[^\s/\\?#@:\"]|\"(?![,:;)}\]\s]))*):((?:[^\s/\\?#\"]|\"(?![,:;)}\]\s]))+)@"
 )
 _CONNECTION = re.compile(r"(?i)(?<![\w.-])(?:server|data source|address|host|endpoint|driver|dsn|database|initial catalog|accountname|user|username|user ?id|uid)\s{0,4}=")
-_LISTED = re.compile(r"(?<![^;])(\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4})(\{[^{}]*\}|\"[^\"]*\"|'[^']*'|[^;]+)")
-_LISTED_IN_SHELL = re.compile(r"(?<=;)(\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4})([^\s;\"'`|&<>]+)")
+_SETTING_NAME = re.compile(r"(?<![^;])\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4}")
+_INNER = r"((?:[^;\"'{}\\]|\$\{[^;\"'{}\\]*\})*)"
+_ENCLOSED = re.compile(rf"(?:\"{_INNER}\"|'{_INNER}'|\{{{_INNER}\}}|\{{\{{[^;\"'{{}}\\]*\}}\}})(?=\s*(?:;(?!;)|\Z))")
+_OPEN = re.compile(r"(?![\"'{\\])((?:[^;]|;;)*)")
+_SETTING_IN_SHELL = re.compile(r"(?<=;)(\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4})([^\s;\"'`|&<>]+)")
+# A word of a command, and its quotation marks.
+_SHELL_WORD = re.compile(r"(?:[^\s\"'`;|&<>()\\]|\\.|\"(?:[^\"\\]|\\.)*+\"|'[^']*+')+", re.DOTALL)
+_SHELL_QUOTES = re.compile(r"\"((?:[^\"\\]|\\.)*+)\"|'([^']*+)'|\\([\s\"'`;|&<>()$\\])", re.DOTALL)
 
 
 def _redact_user(match: re.Match[str]) -> str:
     user, password = match.groups()
-    if not re.search(r"[\"'`<>|;]", match[0]) or not _own(password) or is_placeholder(password):  # without these, the other patterns find it
+    if not _own(password) or is_placeholder(password):
         return match[0]
     return f"://{user}:{REDACTED.format(kind='password in a URL', length=len(password))}@"
 
 
-def _redact_setting(match: re.Match[str]) -> str:
-    lead, name, value = match.groups()
-    return lead + _judged(name, value) if is_secret_name(name) and not name.lower().endswith("name") else match[0]
+def _is_secret_setting(name: str) -> bool:
+    return is_secret_name(name) and not name.lower().endswith("name")
 
 
-def _redact_settings(text: str, listed: re.Pattern[str] = _LISTED) -> str:
-    """``Server=db;User Id=sa;Password=…``: a list of settings, one of which says where to connect."""
-    return listed.sub(_redact_setting, text) if _CONNECTION.search(text) else text
+def _hide_settings(text: str) -> str:
+    """The values with secret names in ``Server=db;User Id=sa;Password=…``.
+
+    Where a value with quotation marks or brackets ends depends on the driver.
+    Unless there is only one way to read it, everything behind its name is hidden.
+    """
+    shown, done = [], 0
+    for setting in _SETTING_NAME.finditer(text):
+        name, start = setting[1], setting.end()
+        if start < done or not _is_secret_setting(name):
+            continue
+        if value := _ENCLOSED.match(text, start) or _OPEN.match(text, start):
+            start, end = value.span(value.lastindex or 0)
+            hidden = _judged(name, text[start:end])
+        else:
+            end, hidden = len(text), REDACTED.format(kind="value", length=len(text) - start)
+        shown += text[done:start], hidden
+        done = end
+    return "".join(shown) + text[done:]
+
+
+def _redact_settings(text: str) -> str:
+    """A text that is a list of settings if one of them says where to connect."""
+    return _hide_settings(text) if _CONNECTION.search(text) else text
 
 
 def redact_command(text: str) -> str:
-    """A command, or one argument that may be a command itself.
+    """A command for a shell. Its words are judged like a list of arguments, each with all that its quotation marks hold together."""
+    previous, end = "", 0
+
+    def judge(match: re.Match[str]) -> str:
+        nonlocal previous, end
+        before, end = previous if text[end : match.start()].isspace() else "", match.end()
+        word = previous = _SHELL_QUOTES.sub(lambda m: re.sub(r"\\([\"\\$`])", r"\1", m[1]) if m[1] is not None else m[2] if m[2] is not None else m[3], match[0])
+        if word.endswith("$") and text.startswith("(", end):  # $(cat …)
+            return match[0]
+        named = (flag := _FLAG.fullmatch(before)) and is_secret_name(flag[1])
+        if not named and not re.search(r"[=:@\s]", word) or (shown := _redact_arg(word, before)) == word:
+            return match[0]
+        if word == match[0]:
+            return shown
+        lead = re.match(r"[\w.-]+=|", shown)[0]  # --password= stays in front of the quotation marks
+        lead = lead if match[0].startswith(lead) else ""
+        rest = shown[len(lead) :]
+        if (quote := re.search(r"[\"']", match[0])) and quote[0] == "'" and "'" not in rest:
+            return f"{lead}'{rest}'"
+        return lead + '"' + re.sub(r"\"|\\(?=[\"\\$`]|\Z)", r"\\\g<0>", rest) + '"'
+
+    return _redact_text(_SHELL_WORD.sub(judge, text))
+
+
+def _redact_text(text: str) -> str:
+    """One argument, or a command of which the words are judged.
 
     In prose the name before an ``@`` is often only a name. Here every address,
     option and authorization header is judged by its place, whatever its value looks like.
     """
-    text = _redact_settings(_USER_INSIDE.sub(_redact_user, text), _LISTED_IN_SHELL)
+    if _CONNECTION.search(text):
+        text = _SETTING_IN_SHELL.sub(lambda match: match[1] + _judged(match[2], match[3]) if _is_secret_setting(match[2]) else match[0], text)
+    text = _USER_INSIDE.sub(_redact_user, text)
     text = _ADDRESS_INSIDE.sub(lambda match: _redact_address(match[0]), redact(text))
     text = _OPTION_INSIDE.sub(lambda match: match[1] + _judged(match["name"], match["value"]) if is_secret_name(match["name"]) else match[0], text)
     return _HEADER_INSIDE.sub(lambda match: match[1] + _judged("authorization", match["value"]), text)
@@ -431,4 +484,4 @@ def _redact_arg(arg: str, previous: str) -> str:
 
 def _redact_words(text: str) -> str:
     """A text that no shell takes apart. There a quotation mark is a part of an address and does not end it."""
-    return redact_command(_redact_settings(_ADDRESS_WORD.sub(lambda word: word[1] + _redact_address(word[2]), text)))
+    return _redact_text(_ADDRESS_WORD.sub(lambda word: word[1] + _redact_address(word[2]), _redact_settings(text)))
