@@ -159,7 +159,7 @@ def _runs_a_download(text: str) -> bool:
 
 def _unencrypted(url: str) -> str | None:
     """Does an address send its content in the clear to another machine? "confirmed", "indicator" if a variable decides, or None."""
-    filled = re.sub(r"\[redacted[^\]]*\]", "x", without_values(url))  # what was taken out stood in front of an "@", or is a value
+    filled = re.sub(r"\[redacted[^\]]{0,60}\]", "x", without_values(url))  # what was taken out stood in front of an "@", or is a value
     if not re.match(r"(?i)\s*(?:http|ws)://", filled):
         return None
     try:

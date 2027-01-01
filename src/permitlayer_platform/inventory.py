@@ -35,7 +35,7 @@ from permitlayer_platform.scopes import Scopes
 from permitlayer_platform.vault import Vault
 
 STATUSES = ("unreviewed", "approved", "blocked", "retired")  # and "changed", which nobody sets: approved, but not every entry
-_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|" + PERCENT_NAME)
+_VARIABLE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]{0,2000}))?\}|\$\{input:([^}]+)\}|\$([A-Za-z_][A-Za-z0-9_]*)|" + PERCENT_NAME)
 
 
 @dataclass(frozen=True)
@@ -123,12 +123,12 @@ class Inventory:
         unclear = launch.unclear
         if unclear and not any(unclear in text for text in (command or "", *args)):  # it holds what the entry as it is shown does not
             unclear = "[redacted]"
+        # The words of an unclear command are taken apart without knowing what they are, so a part of a credential could be among them.
+        container = container_options(command or "", args) if launch.unclear else container_options(raw.command or "", raw.args)
         return {
             "transport": raw.transport, "command": command, "args": args, "cwd": _shown(raw.cwd), "root": raw.root,
             "url": _shown(raw.url), "env": raw.shapes(raw.env), "headers": raw.shapes(raw.headers),
             "options": redact_obj(dict(raw.options)), "secret_in_args": args != list(raw.args) or command != raw.command,
-        # The words of an unclear command are taken apart without knowing what they are, so a part of a credential could be among them.
-        container = container_options(command or "", args) if launch.unclear else container_options(raw.command or "", raw.args)
             "launch": {
                 "runner": launch.runner, **_package(launch), "path": _shown(launch.path), "url": _shown(launch.url), "shell": _shown(launch.shell_text),
                 "extras": [_package(extra) for extra in launch.extras], "sources": [[option, _shown(place)] for option, place in launch.sources],

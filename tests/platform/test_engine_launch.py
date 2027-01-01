@@ -14,6 +14,8 @@ from permitlayer_platform.rules import RULES
 from permitlayer_platform.scopes import THIS_USER
 from permitlayer_platform.services import Services
 
+from .test_redact import growth
+
 GITHUB = "ghp_" + "a1B2" * 9
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -98,6 +100,11 @@ def test_a_download_that_nothing_runs(check, text):
 )  # fmt: skip
 def test_what_counts_as_an_unencrypted_connection(check, url, confidence):
     assert [f.confidence or "confirmed" for f in check(remote(url)) if f.rule == launch.PLAINTEXT] == ([confidence] if confidence else [])
+
+
+@pytest.mark.parametrize("unit", ["${A:-", "${A:-}", "%A%", "[redacted", "[redacted]", "a@", "http://"])
+def test_a_long_address_does_not_take_quadratic_time(unit):
+    assert growth(lambda text: launch._unencrypted(f"http://{text}"), "", unit) < 8
 
 
 def test_a_setting_in_an_address_is_no_credential(check):
