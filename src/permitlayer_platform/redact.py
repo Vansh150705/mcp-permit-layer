@@ -20,11 +20,12 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 MAX_SCAN = 4 * 1024 * 1024
 _MARGIN = 16 * 1024  # longer than any match, so a secret that begins before a cut is seen whole
 REDACTED = "[redacted {kind}, {length} chars]"
+MAYBE_COMMAND = "text that may be a command"  # the kind of what was hidden although it could be more than a credential
 
 
 @dataclass(frozen=True)
@@ -237,10 +238,10 @@ _PARAMETER = re.compile(r"([?&;#])([^=&;#]{1,200})=([^&;#]+)")
 _PARAMETER_NAMES = ("key", "sig", "code", "jwt", "hmac")  # beyond what ``is_secret_name`` knows
 
 
-def _redact_address(url: str) -> str:
 _USER_IN_ADDRESS = re.compile(r"(?i)[a-z][a-z0-9+.-]{0,30}://[^/\\?#@\s]{1,500}@")
 
 
+def _redact_address(url: str) -> str:
     """A text that is one address, without its credentials: here their place alone says what they are."""
 
     def hide(part: str) -> str:
@@ -250,9 +251,9 @@ _USER_IN_ADDRESS = re.compile(r"(?i)[a-z][a-z0-9+.-]{0,30}://[^/\\?#@\s]{1,500}@
         lead, name, value = match.groups()
         own = _own(urllib.parse.unquote(value))
         named = is_secret_name(name) or name.lower() in _PARAMETER_NAMES
-        if not own or is_placeholder(own) or not (named and not _is_setting(name, own) or is_generated(own) or re.match(r"eyJ[\w+/=-]{17,}\Z", own)):
         if own != value and _USER_IN_ADDRESS.search(own):  # an address of its own, encoded
             return f"{lead}{name}={hide(value)}"
+        if not own or is_placeholder(own) or not (named and not _is_setting(name, own) or is_generated(own) or re.match(r"eyJ[\w+/=-]{17,}\Z", own)):
             return match[0]
         return f"{lead}{name}={hide(value)}"
 
@@ -329,6 +330,7 @@ def _judged(name: str, value: str) -> str:
 
 
 _NAMED = re.compile(r"(-{0,2}[A-Za-z_][\w.-]{0,80})(=|:\s{1,4})(\S.*)\Z", re.DOTALL)
+_FLAG = re.compile(r"-{1,2}([A-Za-z_][\w.-]*)")
 _TAKES_COMMAND = re.compile(r"(?i)-[a-z]{0,6}c|/[ck]|-s|--?(?:command|call|stdio|exec|split-string)")  # bash -lc, cmd /c, env -S, npx --call
 _ADDRESS_INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]+")
 _OPTION_INSIDE = re.compile(r"(?<![\w-])(--?(?P<name>[A-Za-z][\w.-]{0,80})(?:[ \t]{1,4}|=)[\"']?)(?P<value>[^\s\"'`;|&<>-][^\s\"'`;|&<>]*)")
@@ -348,26 +350,39 @@ def redact_command(text: str) -> str:
     return _HEADER_INSIDE.sub(lambda match: match[1] + _judged("authorization", match["value"]), text)
 
 
-def redact_args(args: Iterable[str]) -> list[str]:
-    """Command-line arguments with secrets removed, also those that only the flag or name before them gives away."""
+_SETS_VARIABLE = ("-e", "--env", "--build-arg", "-l", "--label")
+
+
+def redact_args(args: Iterable[str], variables: Collection[str] = ()) -> list[str]:
+    """Command-line arguments with secrets removed, also those that only the flag or name before them gives away.
+
+    *variables* are the arguments of which the caller knows that they set a variable and nothing else, like those of env.
+    """
     out: list[str] = []
     previous = ""
     for arg in map(storable, args):
-        out.append(_redact_arg(arg, previous))
+        out.append(_redact_arg(arg, previous, arg in variables))
         previous = arg
     return out
 
 
-def _redact_arg(arg: str, previous: str) -> str:
-    flag = previous.lstrip("-")
-    if previous.startswith("-") and "=" not in previous and is_secret_name(flag) and not arg.startswith("-"):
-        return _judged(flag, arg)
+def _redact_arg(arg: str, previous: str, variable: bool = False) -> str:
+    flag = _FLAG.fullmatch(previous)
+    if flag and is_secret_name(flag[1]) and not arg.startswith("-"):
+        return _judged(flag[1], arg)
     match = _NAMED.match(arg)
     if match is None or _TAKES_COMMAND.fullmatch(previous):  # in "TOKEN=x server" the value ends at the blank
         return redact_command(arg)
     name, mark, value = match.groups()
+    option = name.startswith("-")
     if is_secret_name(name.lstrip("-")):  # anywhere else it is all that follows, blanks included
-        return name + mark + _judged(name.lstrip("-"), value)
-    if name.startswith("-") and mark == "=":  # --env=NAME=value
+        shown = _judged(name.lstrip("-"), value)
+        words = re.match(r"(\S+)\s", value)
+        if shown == value or words is None or variable or option or mark != "=" or previous in _SETS_VARIABLE:
+            return name + mark + shown
+        if _REFERENCE.match(words[1]):  # TOKEN=$TOKEN server
+            return redact_command(arg)
+        return name + mark + REDACTED.format(kind=MAYBE_COMMAND, length=len(value))
+    if option and mark == "=" and not value.startswith("-"):  # --env=NAME=value
         return f"{name}={_redact_arg(value, name)}"
     return redact_command(arg)
