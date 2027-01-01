@@ -631,6 +631,8 @@ WORD = "q8fj2kd9x7"  # a part of every made-up credential below
         ["npx", "mcp-remote", f"https://h.example/?url=https%3A%2F%2Fada%3A{'x' * 600}{WORD}%40t.example"], ["npx", "mcp-remote", f"https://h.example/?url=https%3A%2F%2Fada%3Ax%252F{WORD}%40t.example"],
         ["docker", "run", "-e", f"DATABASE_URL=postgres://ada:it's{WORD}@h.example/db", "acme/x"], ["docker", "run", "-e", f"UV_INDEX=https://a.example https://ada:it's{WORD}@h.example", "acme/x"],
         ["docker", "run", f"--env=NODE_OPTIONS=--import=https://ada:it's{WORD}@h.example/x.mjs", "acme/x"],
+        ["docker", "run", "-e", f"UV_FIND_LINKS=https://a.example/x,https://ada:it's{WORD}@b.example/y", "acme/x"], ["docker", "run", "-e", f"NODE_OPTIONS=\"--import\" \"https://ada:it's{WORD}@h.example/x\"", "acme/x"],
+        ["bash", "-c", f"curl https://ada:'{WORD}'@h.example/x"], ["npx", "good", f"{{\"urls\":[\"https://ada:it's{WORD}@h.example/x\"]}}"], ["npx", "good", f"jdbc:mysql://it's:{WORD}@h.example/x"],
         ["docker", "run", "-e", f"UV_INDEX=${{A:-${{env:B:-https://ada:it's{WORD}@h.example/?token=q8fj2kd9}}}}", "acme/x"], ["npx", "mcp-remote", f"https://h.example/https://ada:{WORD}@t.example"],
         ["npx", "mcp-remote", "https://h.example/mcp", "--header", f"Authorization: Bearer correct horse {WORD}"],
         ["npx", "mcp-remote", "https://h.example/mcp", f"--header=Authorization: Bearer correct horse {WORD}"],

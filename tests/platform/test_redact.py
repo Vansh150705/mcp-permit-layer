@@ -87,6 +87,13 @@ def test_authorization_headers_of_every_scheme():
         assert redact(harmless) == harmless
 
 
+def test_the_key_of_an_azure_storage_account_is_found():
+    key = "a1B2" * 21 + "cD=="
+    text = f"DefaultEndpointsProtocol=https;AccountName=x;AccountKey={key};EndpointSuffix=core.windows.net"
+    assert describe_value("STORAGE", text).secret_kind == "Azure storage key"
+    assert redact(text) == text.replace(key, "[redacted Azure storage key, 88 chars]") == redact_args([text])[0]
+
+
 @pytest.mark.parametrize("before", [0, 3_990, 4_000, 19_970, 19_990, 30_000])
 def test_text_beyond_the_scan_limit_is_left_out(monkeypatch, before):
     monkeypatch.setattr("permitlayer_platform.redact.MAX_SCAN", 20_000)
@@ -189,6 +196,35 @@ def test_redacted_arguments_stay_the_same_when_they_are_redacted_again():
     assert once[1] == once[4] == "plain" and "q8fj" not in str(once) and redact_args(once) == once
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"url":"https://h.example","mail":"ada@x.example"}', '["https://h.example:8080","to:ada@x.example"]', "{'url':'https://h.example:8080/x','mail':'ada@x.example'}", 'open("https://h.example:80");mail("to:ada@x.example")',
+        "jdbc:sqlserver://srv.example:1433;database=db;user=ada@srv;encrypt=true", "https://ada:${DB_PASSWORD}@h.example/it's", "https://h.example/it's/@scope/x",
+    ],
+)  # fmt: skip
+def test_an_at_sign_behind_an_address_makes_no_credential(text):
+    assert redact_args([text]) == [text]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sqlserver://db:1433;database=x;user=sa;password=correcthorse;encrypt=true", "DATABASE_URL=sqlserver://db:1433;user=ada@db;password=correcthorse", "jdbc:sqlserver://db;user=sa;password=correcthorse",
+        "JDBC_URL=jdbc:sqlserver://db:1433;user=sa;password=correcthorse;encrypt=true", "Server=db;User Id=sa;Password=correcthorse", "X=Server=tcp:db,1433;User Id=ada@db; Password=correcthorse;Encrypt=true",
+        "--connection-string=Server=db;Pwd=correcthorse;Encrypt=true", "sqlserver://sa:correcthorse@db:1433?database=x",
+    ],
+)  # fmt: skip
+def test_a_connection_string_loses_its_password_and_nothing_else(text):
+    (shown,) = redact_args([text])
+    assert re.sub(r"\[redacted[^\]]*\]", "correcthorse", shown) == text and shown != text and redact_args([shown]) == [shown]
+
+
+def test_a_connection_string_without_a_password_stays_visible():
+    for text in ("Server=db;User Id=sa;Password=${DB_PASSWORD}", "sqlserver://db:1433;user=ada@db;password=%DB_PASSWORD%", "a=1;token=getToken();b=2", "a=1;token=process.env.TOKEN;b=2"):
+        assert redact_args([text]) == [text]
+
+
 def test_a_credential_goes_on_to_the_end_of_its_argument():
     one = "DB_PASSWORD=correct horse"
     for args in ([one], ["-e", one], ["--env", one], [f"--env={one}"], ["--password=correct horse"], ["--header", "X-Auth: correct horse"]):
@@ -221,7 +257,7 @@ def test_redaction_is_total_and_stable(text):
 @pytest.mark.parametrize(
     "unit",
     ["a", "token=", "eyJA", "-----BEGIN PRIVATE KEY-----", "a:", "password ", "https://", "https://a", "?key=", "?a=b", "&k", "A_", "PASSWORD=", "API_KEY=a", "authorization: ", "a@", "${a:-",
-     "/Aa1", "bearer ", "x:y@", "ghp_", "--a=", "-T=", "= ", "\"password\": \"", "-----END "],
+     "/Aa1", "bearer ", "x:y@", "ghp_", "--a=", "-T=", "= ", "\"password\": \"", "-----END ", ";user=a", ";password=", "://a'b:"],
 )  # fmt: skip
 @pytest.mark.parametrize("start", ["", "https://", "x://"])
 def test_hostile_input_takes_linear_time(start, unit):

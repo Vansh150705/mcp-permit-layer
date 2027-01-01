@@ -127,6 +127,9 @@ def _literal(value: str) -> bool:
     return not (value.startswith(_CODE) or _is_path(value) or _SETTING.match(value))
 
 
+_PORT_AND_SETTINGS = re.compile(r"\d{1,5};\w{1,40}=")  # sqlserver://host:1433;user=ada@host: nothing in front of this "@" is a password
+
+
 # -- finding them in text ------------------------------------------------------------------------
 
 # (kind, certain, judge, pattern), from most to least specific. A named group, when present, is the secret itself. Each pattern is linear.
@@ -153,8 +156,9 @@ _PATTERNS: tuple[tuple[str, bool, Callable[[str], bool] | None, re.Pattern[str]]
         ("Hugging Face token", True, None, r"\bhf_[A-Za-z0-9]{30,64}\b"),
         ("SendGrid key", True, None, r"\bSG\.[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,64}\b"),
         ("JWT", True, None, r"\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{0,1000}"),
+        ("Azure storage key", True, None, r"\bAccountKey=(?P<s>[A-Za-z0-9+/]{86}==)"),
         (
-            "password in a URL", True, None,
+            "password in a URL", True, lambda text: not _PORT_AND_SETTINGS.match(text),
             r"(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"]{0,128}+:(?P<s>[^\s/@'\"{]{3,256}+|\$\{[^\s{}]{1,200}:-[^\s{}]{3,200}\})@",
         ),
         (
@@ -264,6 +268,8 @@ def _redact_address(url: str) -> str:
         return f"{lead}{name}={hide(value)}"
 
     scheme, _, rest = url.partition("://")
+    if settings := re.match(r"[^/\\?#@:;]*(?::\d{1,5})?(?=;\w{1,40}=)", rest):
+        return f"{scheme}://{settings[0]}{_LISTED.sub(_redact_setting, rest[settings.end():])}"
     authority, path, query = re.match(r"([^/\\?#]*)([^?#]*)(.*)\Z", rest, re.DOTALL).groups()  # a backslash ends the host for Node
     user, at, host = authority.rpartition("@")
     name, colon, password = user.partition(":")
@@ -344,12 +350,37 @@ _FLAG = re.compile(r"-{1,2}([A-Za-z_][\w.-]*)")
 _TAKES_COMMAND = re.compile(r"(?i)-[a-z]{0,6}c|/[ck]|-s|--?(?:command|call|stdio|exec|split-string)")  # bash -lc, cmd /c, env -S, npx --call
 _ADDRESS_INSIDE = re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]+")
 _ADDRESS_WORD = re.compile(  # with a character that ends the one above; also X=https://… and ${X:-https://…}
-    r"(?i)(?<!\S)((?:[^\s:/]*=)?(?:\$\{[^\s{}/]{1,200}?:-)*)([a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]*[\"'`<>|;]\S*)"
+    r"(?i)(?<!\S)((?:[^\s:/]*=)?(?:\$\{[^\s{}/]{1,200}?:-)*(?:jdbc:)?)([a-z][a-z0-9+.-]{0,30}://[^\s\"'`<>|;]*[\"'`<>|;]\S*)"
 )
 _OPTION_INSIDE = re.compile(r"(?<![\w-])(--?(?P<name>[A-Za-z][\w.-]{0,80})(?:[ \t]{1,4}|=)[\"']?)(?P<value>[^\s\"'`;|&<>-][^\s\"'`;|&<>]*)")
 _HEADER_INSIDE = re.compile(
     r"(?i)((?:[\"'](?:proxy-)?authorization\s{0,4}[:=]\s{0,4}(?:[a-z][a-z0-9-]{1,30}[ \t]{1,4})?|(?<![\"'\w-])(?:proxy-)?authorization[:=]))(?P<value>[^\s\"'`;,<>{}()\[\]$|&]+)"
 )
+
+
+_USER_INSIDE = re.compile(  # also with quotation marks and ";", unless they belong to the text around it: {"url":"https://a","to":"b@c"}, https://a;user=b@c
+    r"://((?:[^\s/\\?#@:\";]|\"(?![,:;)}\]\s])|;(?!\w{1,40}=))*):((?:[^\s/\\?#\";]|\"(?![,:;)}\]\s])|;(?!\w{1,40}=))+)@"
+)
+_CONNECTION = re.compile(r"(?i)(?<![\w.-])(?:server|data source|address|host|endpoint|driver|dsn|database|initial catalog|accountname|user|username|user ?id|uid)\s{0,4}=")
+_LISTED = re.compile(r"(?<![^;])(\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4})(\{[^{}]*\}|\"[^\"]*\"|'[^']*'|[^;]+)")
+_LISTED_IN_SHELL = re.compile(r"(?<=;)(\s{0,4}([A-Za-z][\w .-]{0,60}?)\s{0,4}=\s{0,4})([^\s;\"'`|&<>]+)")
+
+
+def _redact_user(match: re.Match[str]) -> str:
+    user, password = match.groups()
+    if not re.search(r"[\"'`<>|;]", match[0]) or not _own(password) or is_placeholder(password):  # without these, the other patterns find it
+        return match[0]
+    return f"://{user}:{REDACTED.format(kind='password in a URL', length=len(password))}@"
+
+
+def _redact_setting(match: re.Match[str]) -> str:
+    lead, name, value = match.groups()
+    return lead + _judged(name, value) if is_secret_name(name) and not name.lower().endswith("name") else match[0]
+
+
+def _redact_settings(text: str, listed: re.Pattern[str] = _LISTED) -> str:
+    """``Server=db;User Id=sa;Password=…``: a list of settings, one of which says where to connect."""
+    return listed.sub(_redact_setting, text) if _CONNECTION.search(text) else text
 
 
 def redact_command(text: str) -> str:
@@ -358,6 +389,7 @@ def redact_command(text: str) -> str:
     In prose the name before an ``@`` is often only a name. Here every address,
     option and authorization header is judged by its place, whatever its value looks like.
     """
+    text = _redact_settings(_USER_INSIDE.sub(_redact_user, text), _LISTED_IN_SHELL)
     text = _ADDRESS_INSIDE.sub(lambda match: _redact_address(match[0]), redact(text))
     text = _OPTION_INSIDE.sub(lambda match: match[1] + _judged(match["name"], match["value"]) if is_secret_name(match["name"]) else match[0], text)
     return _HEADER_INSIDE.sub(lambda match: match[1] + _judged("authorization", match["value"]), text)
@@ -394,9 +426,9 @@ def _redact_arg(arg: str, previous: str) -> str:
         return name + mark + _judged(name.lstrip("-"), value)
     if name.startswith("-") and mark == "=" and not value.startswith("-"):  # --env=NAME=value
         return f"{name}={_redact_arg(value, name)}"
-    return _redact_words(arg)
+    return _redact_words(name + mark + _redact_settings(value))
 
 
 def _redact_words(text: str) -> str:
     """A text that no shell takes apart. There a quotation mark is a part of an address and does not end it."""
-    return redact_command(_ADDRESS_WORD.sub(lambda word: word[1] + _redact_address(word[2]), text))
+    return redact_command(_redact_settings(_ADDRESS_WORD.sub(lambda word: word[1] + _redact_address(word[2]), text)))
