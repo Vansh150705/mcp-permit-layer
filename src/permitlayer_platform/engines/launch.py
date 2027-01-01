@@ -10,7 +10,9 @@ from permitlayer_platform import addresses
 from permitlayer_platform.engines import EngineContext, EngineResult, EngineSpec, Skip, engine
 from permitlayer_platform.findings import Finding, fact
 from permitlayer_platform.inventory import without_values
-from permitlayer_platform.packages import absolute
+from permitlayer_platform.packages import absolute, file_path
+from permitlayer_platform.programs import Unclear
+from permitlayer_platform.redact import MAYBE_COMMAND
 from permitlayer_platform.rules import BEST_PRACTICES, LOCAL_SECURITY, rule
 
 UNPINNED = rule(
@@ -124,10 +126,17 @@ _NESTED = (  # an interpreter, and later in the same command what fetches its in
 )
 _ENCODED = re.compile(r"(?i)-e(?:nc?(?:odedcommand)?|c)?\s+[A-Za-z0-9+/=]{40,}|frombase64string|base64\s+(?:-d|--decode)")
 _TLS_VARIABLES = {"NODE_TLS_REJECT_UNAUTHORIZED": ("0",), "PYTHONHTTPSVERIFY": ("0",), "GIT_SSL_NO_VERIFY": ("1", "true"), "CURL_INSECURE": ("1", "true")}
-_JAVA_OPTION = r"-(?:javaagent|agentlib|agentpath|Xbootclasspath)|--patch-module|(?:^|\s)@|-XX:On(?:OutOfMemory)?Error"
-_NODE_OPTION = r"--(?:require|import|loader|experimental-loader)\b|(?:^|\s)-r\s"
+_JAVA_OPTION = (
+    r"-(?:javaagent|agentlib|agentpath|Xbootclasspath|Xrun)|(?:^|[\s\"'])(?:@|(?:-cp|-classpath|-p|--(?:class|module|upgrade-module)-path|--patch-module)\b)"
+    r"|-XX:(?:On(?:OutOfMemory)?Error|Flags|VMOptionsFile)|-Djava\.(?:class\.path|library\.path|system\.class\.loader)"
+)
+_NODE_OPTION = r"--(?:require|import|(?:experimental[-_])?loader|openssl[-_]config|experimental[-_](?:default[-_])?config[-_]file)\b|(?:^|[\s\"'])-r\b"
+# Perl and Ruby take switches without their dash and several in one word, so what is harmless is listed here.
+_PERL_OPTION = r"\A(?!\s*(?:-?(?:[TUtwW]+|C[0-9IOEioAaDSL]*)(?:\s+|\Z))*\Z)"
+_RUBY_OPTION = r"\A(?!\s*(?:-?(?:[wvUd]|W[0-2]?|W:[\w-]+|-(?:r?jit|yjit|enable|disable)\b[\w=,-]*|E[\w:-]+|K[A-Za-z])(?:\s+|\Z))*\Z)"
 _CODE_VARIABLES = {  # and what in their values does it
-    "LD_PRELOAD": ".", "LD_AUDIT": ".", "DYLD_INSERT_LIBRARIES": ".", "BASH_ENV": ".", "PERL5OPT": r"-[Mm]", "RUBYOPT": r"-r", "NODE_OPTIONS": _NODE_OPTION,
+    "LD_PRELOAD": ".", "LD_AUDIT": ".", "DYLD_INSERT_LIBRARIES": ".", "BASH_ENV": ".", "DOTNET_STARTUP_HOOKS": ".", "LUA_INIT": ".", "PERL5DB": ".",
+    "PERL5OPT": _PERL_OPTION, "RUBYOPT": _RUBY_OPTION, "NODE_OPTIONS": _NODE_OPTION,
     "JAVA_TOOL_OPTIONS": _JAVA_OPTION, "JDK_JAVA_OPTIONS": _JAVA_OPTION, "_JAVA_OPTIONS": _JAVA_OPTION,
     "NPM_CONFIG_PACKAGE": ".", "NPM_CONFIG_CALL": ".", "NPM_CONFIG_SCRIPT_SHELL": ".", "NPM_CONFIG_NODE_OPTIONS": _NODE_OPTION,
 }  # fmt: skip
@@ -170,7 +179,15 @@ def _unencrypted(url: str) -> str | None:
 
 
 def _is_outside(load: str, launch: dict[str, Any], cwd: str | None) -> bool:
-    """Is it a file that does not lie with the server? The name of a package is none."""
+    """Is it an address, or a file that does not lie with the server? The name of a package is neither."""
+    load = load.strip("\"'")
+    if re.match(r"(?i)file:", load):
+        try:
+            load = file_path(load)
+        except Unclear:
+            return True
+    if re.match(r"(?i)(?!(?:node|npm|jsr):)[a-z][a-z0-9+.-]+:", load):  # data:, https:, phar:
+        return True
     if not re.match(r"(?:\.{0,2}|~|[A-Za-z]:)[\\/]|[$%]", load):
         return False
     where, program, here = (text.replace("\\", "/") for text in (absolute(load, cwd), launch["path"] or "", absolute(cwd, None) if cwd else ""))
@@ -194,6 +211,8 @@ def check_declaration(declaration: dict[str, Any], variables: dict[str, str] | N
     shell = launch["shell"] or ""
     if launch["unclear"]:
         report(UNCLEAR, f"{launch['unclear']} can be read in more than one way, or is not known here.", fact("Word", launch["unclear"]), fact("Command", command))
+    if MAYBE_COMMAND in command:
+        report(UNCLEAR, "A part of the command starts like a credential and is hidden. It could be a command of its own.", fact("Command", command), detail="hidden")
     for package, verb in [(launch, "starts"), *((extra, "installs") for extra in launch["extras"])]:
         if package["pinned"] is not False:
             continue
